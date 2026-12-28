@@ -1,15 +1,43 @@
 #include "compiler.h"
+
+static void usage(const char *name)
+{
+    fprintf(stderr, "usage: %s <source.mc> [--tokens|--ir|--ir-raw|--asm output.s|--asm-raw output.s]\n", name);
+}
+
 int main(int argc, char **argv)
 {
-    if (argc < 2)
+    if (argc < 3 || argc > 4)
     {
-        fprintf(stderr, "usage: minic <source.mc> [--tokens|--ir|--ir-raw|--asm output.s|--asm-raw output.s]\n");
+        usage(argv[0]);
         return 2;
     }
+    const char *mode = argc >= 3 ? argv[2] : "--asm";
+    int asm_mode = !strcmp(mode, "--asm") || !strcmp(mode, "--asm-raw");
+    int ir_mode = !strcmp(mode, "--ir") || !strcmp(mode, "--ir-raw");
+    if (strcmp(mode, "--tokens") && !asm_mode && !ir_mode)
+    {
+        fprintf(stderr, "unknown option: %s\n", mode);
+        usage(argv[0]);
+        return 2;
+    }
+    if ((!asm_mode && argc == 4) || (asm_mode && argc == 3))
+    {
+        fprintf(stderr, "%s requires exactly one output path\n", mode);
+        usage(argv[0]);
+        return 2;
+    }
+    if (!asm_mode && !ir_mode && argc != 3)
+    {
+        fprintf(stderr, "--tokens takes no additional arguments\n");
+        usage(argv[0]);
+        return 2;
+    }
+
     path = argv[1];
     src = readfile(path);
     lex();
-    if (argc > 2 && !strcmp(argv[2], "--tokens"))
+    if (!strcmp(mode, "--tokens"))
     {
         for (int i = 0; i < nt; i++)
             printf("%d:%d %-10d %s\n", ts[i].line, ts[i].col, ts[i].k, ts[i].s);
@@ -19,8 +47,8 @@ int main(int argc, char **argv)
     expect(T_EOF, "end of file");
     semantic(root);
     genstmt(root);
-    int raw = argc > 2 && (!strcmp(argv[2], "--ir-raw") || !strcmp(argv[2], "--asm-raw"));
-    if (argc > 2 && (!strcmp(argv[2], "--ir") || !strcmp(argv[2], "--ir-raw")))
+    int raw = !strcmp(mode, "--ir-raw") || !strcmp(mode, "--asm-raw");
+    if (ir_mode)
     {
         if (!raw)
             optimize();
@@ -29,10 +57,7 @@ int main(int argc, char **argv)
     }
     if (!raw)
         optimize();
-    const char *out = "out.s";
-    if (argc > 3 && (!strcmp(argv[2], "--asm") || !strcmp(argv[2], "--asm-raw")))
-        out = argv[3];
-    asmout(out);
-    fprintf(stderr, "generated %s (assemble with MinGW-w64 GCC)\n", out);
+    asmout(argv[3]);
+    fprintf(stderr, "generated %s (assemble with MinGW-w64 GCC)\n", argv[3]);
     return 0;
 }

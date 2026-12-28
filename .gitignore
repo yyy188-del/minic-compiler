@@ -1,3 +1,5 @@
 minic.exe
 *.o
 *.s
+
+__pycache__/

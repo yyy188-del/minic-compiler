@@ -77,7 +77,7 @@ Node *add(void)
 Node *rel(void)
 {
     Node *n = add();
-    while (cur()->k == T_LT || cur()->k == T_LE || cur()->k == T_GT || cur()->k == T_GE || cur()->k == T_EQ || cur()->k == T_NE)
+    while (cur()->k == T_LT || cur()->k == T_LE || cur()->k == T_GT || cur()->k == T_GE)
     {
         Token t = *cur();
         pos++;
@@ -89,15 +89,30 @@ Node *rel(void)
     }
     return n;
 }
-Node *land(void)
+Node *eq(void)
 {
     Node *n = rel();
+    while (cur()->k == T_EQ || cur()->k == T_NE)
+    {
+        Token t = *cur();
+        pos++;
+        Node *r = node(N_BIN, t.line);
+        r->op = t.k;
+        r->a = n;
+        r->b = rel();
+        n = r;
+    }
+    return n;
+}
+Node *land(void)
+{
+    Node *n = eq();
     while (accept(T_AND))
     {
         Node *r = node(N_BIN, ts[pos - 1].line);
         r->op = T_AND;
         r->a = n;
-        r->b = rel();
+        r->b = eq();
         n = r;
     }
     return n;
@@ -172,9 +187,14 @@ Node *stmt(void)
         expect(T_LP, "'('");
         n->a = expr();
         expect(T_RP, "')'");
+        if (cur()->k == T_INT) failat(cur()->line, cur()->col, "declaration must be inside a block");
         n->b = stmt();
         if (accept(T_ELSE))
+        {
+            if (cur()->k == T_INT)
+                failat(cur()->line, cur()->col, "declaration must be inside a block");
             n->c = stmt();
+        }
         return n;
     }
     if (accept(T_WHILE))
@@ -183,6 +203,7 @@ Node *stmt(void)
         expect(T_LP, "'('");
         n->a = expr();
         expect(T_RP, "')'");
+        if (cur()->k == T_INT) failat(cur()->line, cur()->col, "declaration must be inside a block");
         n->b = stmt();
         return n;
     }
@@ -199,6 +220,7 @@ Node *stmt(void)
         if (cur()->k != T_RP)
             n->c = assignment(0);
         expect(T_RP, "')'");
+        if (cur()->k == T_INT) failat(cur()->line, cur()->col, "declaration must be inside a block");
         n->d = stmt();
         return n;
     }

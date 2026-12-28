@@ -1,4 +1,6 @@
 #include "compiler.h"
+#include <errno.h>
+#include <limits.h>
 static int isid0(int c) { return isalpha((unsigned char)c) || c == '_'; }
 static int isid(int c) { return isalnum((unsigned char)c) || c == '_'; }
 void lex(void)
@@ -106,7 +108,12 @@ void lex(void)
             memcpy(t.s, src + b, n);
             t.s[n] = 0;
             t.k = T_NUM;
-            t.v = strtol(t.s, 0, 10);
+            errno = 0;
+            char *end = NULL;
+            long value = strtol(t.s, &end, 10);
+            if (errno == ERANGE || !end || *end || value > INT_MAX)
+                failat(l, c, "integer literal is outside signed 32-bit range");
+            t.v = value;
         }
         else
         {

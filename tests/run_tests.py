@@ -52,6 +52,10 @@ if __name__ == "__main__":
         ("repeated_runtime", "30", "3\n5\n"),
         ("dag_redefined_rep", "15\n15", "3\n5\n"),
         ("dead_assignment", "2", None),
+        ("precedence", "0", None),
+        ("negative_compare", "1", None),
+        ("empty_for", "3", None),
+        ("nested_shortcircuit", "0", None),
     ]
     for case, expected, stdin in cases:
         for mode in ("--asm", "--asm-raw"):
@@ -69,4 +73,14 @@ if __name__ == "__main__":
     reject("undeclared", "undeclared variable")
     reject("syntax_error", "expected")
     reject("lex_error", "illegal character")
+    reject("overflow_literal", "outside signed 32-bit range")
+    reject("direct_decl_control", "declaration must be inside a block")
+    reject("direct_decl_else", "declaration must be inside a block")
+    for args in ((COMPILER, os.path.join(ROOT, "examples", "basic.mc"), "--wat"),
+                 (COMPILER, os.path.join(ROOT, "examples", "basic.mc"), "--asm"),
+                 (COMPILER, os.path.join(ROOT, "examples", "basic.mc"), "--ir", "extra")):
+        p = subprocess.run(args, cwd=ROOT, text=True, capture_output=True)
+        assert p.returncode == 2, (args, p.returncode, p.stderr)
+    p = subprocess.run([COMPILER], cwd=ROOT, text=True, capture_output=True)
+    assert p.returncode == 2, p.stderr
     print("all tests passed (optimized/raw differential plus IR assertions)")

@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="zh-CN">
+
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>MiniC 编译过程可视化</title>
+    <style>
+:root{color-scheme:light;--bg:#ffffff;--card:#ffffff;--muted:#71717a;--line:#e4e4e7;--text:#09090b;--green:#15803d;--red:#be123c}
+*{box-sizing:border-box}body{margin:0;min-height:100vh;background:var(--bg);color:var(--text);font:14px/1.55 ui-sans-serif,system-ui,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;letter-spacing:-.01em}
+header{max-width:1440px;margin:auto;padding:34px 32px 22px;display:flex;align-items:flex-end;justify-content:space-between;gap:20px}h1{font-size:25px;letter-spacing:-.04em;margin:0;font-weight:650}header p{color:var(--muted);margin:5px 0 0;font-size:13px}
+.controls{max-width:1440px;margin:0 auto;padding:12px 32px 18px;display:flex;gap:9px;align-items:center;flex-wrap:wrap;border-bottom:1px solid var(--line)}select,button,input{height:38px;background:#fff;color:var(--text);border:1px solid #e4e4e7;border-radius:7px;padding:0 12px;font:inherit;outline:none;transition:background .16s,border-color .16s,box-shadow .16s}select:focus,input:focus,textarea:focus{border-color:#a1a1aa;box-shadow:0 0 0 3px #18181b12}button{cursor:pointer;background:#18181b;color:#fafafa;border-color:#18181b;font-weight:550}button:hover{background:#3f3f46}button.secondary{background:#fff;color:#18181b;border-color:#e4e4e7}button.secondary:hover{background:#f4f4f5}input{min-width:240px}input::placeholder{color:#a1a1aa}.status{color:var(--muted);margin-left:auto;font-size:13px}.ok{color:var(--green)}.error{color:var(--red)}
+.layout{max-width:1440px;margin:0 auto;padding:22px 32px 26px;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px}.panel{background:var(--card);border:1px solid var(--line);border-radius:9px;overflow:hidden;min-width:0;box-shadow:0 1px 2px #00000008}.panel h2{min-height:46px;font-size:13px;font-weight:600;letter-spacing:0;margin:0;padding:11px 14px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:12px}.panel h2 small{color:var(--muted);font-size:11px;font-weight:400;margin-left:auto}.content{padding:13px;max-height:390px;overflow:auto}pre{white-space:pre;word-break:normal;overflow:auto;margin:0;color:#27272a;font:12px/1.65 ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;tab-size:4}textarea{display:block;width:100%;height:360px;resize:vertical;background:#fafafa;color:#18181b;border:1px solid #e4e4e7;border-radius:6px;padding:12px;font:12px/1.65 ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;tab-size:4;outline:none}.wide{grid-column:auto}.table{width:100%;border-collapse:collapse;font:12px ui-monospace,Consolas,monospace}.table th,.table td{text-align:left;padding:7px 8px;border-bottom:1px solid #f0f0f1}.table th{color:#71717a;font-weight:500;position:sticky;top:0;background:#fff}.blocks{display:flex;gap:10px;overflow:auto;padding:2px}.block{min-width:210px;border:1px solid #e4e4e7;border-radius:7px;background:#fafafa;padding:11px}.block b{color:#27272a;font-size:12px}.flow{color:#71717a;font-size:11px;margin-top:8px}.tabs{display:flex;gap:5px}.tabs button{height:27px;padding:0 9px;font-size:11px}.foot{max-width:1440px;margin:auto;padding:0 32px 24px;color:#71717a;font-size:11px}
+@media(max-width:800px){header{padding:25px 18px 17px}.controls{padding:12px 18px 16px}.layout{grid-template-columns:1fr;padding:16px 18px 22px}.wide{grid-column:auto}.foot{padding:0 18px 20px}.status{margin-left:0;width:100%}header{align-items:flex-start;flex-direction:column}}
+</style>
+</head>
+
+<body>
+    <header>
+        <div>
+            <h1>MiniC 编译过程可视化</h1>
+            <p>从源程序到汇编与运行结果，按实际编译器阶段查看</p>
+        </div>
+    </header>
+    <div class="controls"><select id="sample">
+            <option value="">选择示例…</option>
+        </select><button class="secondary" id="load">载入示例</button><input id="stdin"
+            placeholder="程序标准输入，例如：3&#10;5"><button id="compile">编译并运行</button><button class="secondary"
+            id="rawrun">运行未优化版本</button><span class="status" id="status">等待编译</span></div>
+    <div class="layout">
+        <section class="panel">
+            <h2>MiniC 源代码 <small>可编辑</small></h2>
+            <div class="content"><textarea id="source" spellcheck="false"></textarea></div>
+        </section>
+        <section class="panel">
+            <h2>词法分析 <small>Token / 行列 / 种别码 / 属性</small></h2>
+            <div class="content" id="tokens">编译后显示 Token 序列</div>
+        </section>
+        <section class="panel">
+            <h2>语法分析 AST <small>递归下降构造的抽象语法树</small></h2>
+            <div class="content">
+                <pre id="ast">编译后显示 AST</pre>
+            </div>
+        </section>
+        <section class="panel">
+            <h2>四元式中间代码 <small>原始 IR 与优化 IR</small>
+                <div class="tabs"><button class="secondary" data-ir="raw">原始</button><button class="secondary"
+                        data-ir="opt">优化后</button></div>
+            </h2>
+            <div class="content">
+                <pre id="ir">编译后显示</pre>
+            </div>
+        </section>
+        <section class="panel">
+            <h2>基本块与控制流 <small>由标签和跳转构成</small></h2>
+            <div class="content" id="cfg">编译后显示基本块和后继边</div>
+        </section>
+        <section class="panel wide">
+            <h2>语义与编译状态 <small>符号使用检查、阶段结果</small></h2>
+            <div class="content">
+                <pre id="semantic">尚未执行</pre>
+            </div>
+        </section>
+        <section class="panel">
+            <h2>目标汇编 <small>GNU Intel syntax · x86-64</small></h2>
+            <div class="content">
+                <pre id="assembly">编译后显示</pre>
+            </div>
+        </section>
+        <section class="panel">
+            <h2>程序运行输出</h2>
+            <div class="content">
+                <pre id="output">编译并运行后显示</pre>
+            </div>
+        </section>
+    </div>
+    <div class="foot">页面由本地 Python 服务提供；编译与执行均在本机完成。遇到错误时会显示编译器诊断。</div>
+    <script>
+        const $ = id => document.getElementById(id); let data = null, selectedIR = "opt";
+        async function init() { const r = await fetch("/examples"); const e = await r.json(); for (const x of e) { let o = document.createElement("option"); o.value = x; o.textContent = x; $("sample").append(o) } }
+        $("load").onclick = async () => { if (!$("sample").value) return; const r = await fetch("/example/" + encodeURIComponent($("sample").value)); $("source").value = await r.text() };
+        document.querySelectorAll("[data-ir]").forEach(b => b.onclick = () => { selectedIR = b.dataset.ir; showIR() });
+        function showIR() { if (data) $("ir").textContent = selectedIR === "raw" ? data.raw_ir : data.ir }
+        function esc(s) { return s.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])) }
+        function renderTokens(s) { const rows = s.trim().split(/\r?\n/).filter(Boolean).map(line => { let m = line.match(/^(\d+):(\d+)\s+(\d+)\s*(.*)$/); return m ? m : null }); $("tokens").innerHTML = "<table class=table><thead><tr><th>行</th><th>列</th><th>种别码</th><th>词素</th></tr></thead><tbody>" + rows.map(m => "<tr><td>" + m[1] + "</td><td>" + m[2] + "</td><td>" + m[3] + "</td><td>" + esc(m[4]) + "</td></tr>").join("") + "</tbody></table>" }
+        function buildAST(raw) {
+            const t = raw.trim().split(/\r?\n/).filter(Boolean).map(line => { let m = line.match(/^(\d+):(\d+)\s+(\d+)\s*(.*)$/); return m ? { k: +m[3], s: m[4] } : null }).filter(Boolean); let p = 0;
+            const peek = () => t[p] || { k: 0, s: "EOF" }, take = k => { if (peek().k !== k) throw Error("AST 展示解析失败：期望 Token " + k + "，得到 " + peek().s); return t[p++] }, accept = k => peek().k === k ? (p++, true) : false;
+            const N = (kind, ...children) => ({ kind, ...(children.length ? { children } : {}) });
+            function primary() { if (peek().k === 2) return N("整数 " + take(2).s); if (peek().k === 1) return N("变量 " + take(1).s); if (accept(12)) { let n = expr(); take(13); return n } if ([18, 19, 31].includes(peek().k)) { let op = take(peek().k).s; return N("一元 " + op, primary()) } throw Error("无法解析表达式 Token " + peek().s) }
+            function chain(next, ks) { let n = next(); while (ks.includes(peek().k)) { let op = take(peek().k).s; n = N("二元 " + op, n, next()) } return n }
+            function mul() { return chain(primary, [20, 21]) } function add() { return chain(mul, [18, 19]) } function rel() { return chain(add, [25, 26, 27, 28]) } function eq() { return chain(rel, [23, 24]) } function land() { return chain(eq, [29]) } function expr() { return chain(land, [30]) }
+            function assign(end) { let id = take(1).s; take(22); let n = N("赋值 " + id, expr()); if (end) take(16); return n }
+            function block() { take(14); let c = []; while (peek().k !== 15 && peek().k !== 0) c.push(stmt()); take(15); return N("语句块", ...c) }
+            function stmt() {
+                if (peek().k === 14) return block(); if (accept(3)) { let c = []; do { c.push(N("声明 " + take(1).s)) } while (accept(17)); take(16); return N("声明语句", ...c) }
+                if (accept(5)) { take(12); let q = expr(); take(13); let a = stmt(), b = accept(6) ? stmt() : null; return N("if", q, a, ...(b ? [b] : [])) }
+                if (accept(7)) { take(12); let q = expr(); take(13); return N("while", q, stmt()) }
+                if (accept(8)) { take(12); let a = peek().k !== 16 ? assign(false) : null; take(16); let q = peek().k !== 16 ? expr() : null; take(16); let b = peek().k !== 13 ? assign(false) : null; take(13); return N("for", ...(a ? [a] : []), ...(q ? [q] : []), ...(b ? [b] : []), stmt()) }
+                if (accept(9)) { let x = peek().k !== 16 ? expr() : null; take(16); return N("return", ...(x ? [x] : [])) }
+                if (accept(10)) { take(12); let x = expr(); take(13); take(16); return N("printf", x) }
+                if (accept(11)) { take(12); take(32); let x = take(1).s; take(13); take(16); return N("scanf " + x) }
+                if (peek().k === 1) return assign(true); throw Error("无法解析语句 Token " + peek().s)
+            }
+            take(3); take(4); take(12); take(13); let root = N("程序", block()); if (peek().k !== 0) throw Error("AST 解析未消费完 Token"); return root
+        }
+        function renderCFG(ir) { let lines = ir.split(/\r?\n/).filter(Boolean), blocks = [], cur = { name: "入口", lines: [] }; for (const l of lines) { const lab = l.match(/^\s*(L\d+):/); if (lab) { if (cur.lines.length) blocks.push(cur); cur = { name: lab[1], lines: [l] }; continue } cur.lines.push(l); if (/\(j(ump|nz),/.test(l)) { blocks.push(cur); cur = { name: "下一段", lines: [] } } } if (cur.lines.length) blocks.push(cur); blocks = blocks.filter(b => b.lines.some(l => l.trim())); $("cfg").innerHTML = "<div class=blocks>" + blocks.map((b, i) => "<div class=block><b>" + esc(b.name) + "</b><pre>" + esc(b.lines.join("\n")) + "</pre><div class=flow>" + (i + 1 < blocks.length ? "后继候选 → " + esc(blocks[i + 1].name) : "终止/出口") + "</div></div>").join("") + "</div>" }
+        async function go(raw) { $("status").textContent = "编译中…"; $("status").className = "status"; try { let r = await fetch("/compile", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ source: $("source").value, stdin: $("stdin").value, run_raw: raw }) }); data = await r.json(); if (!r.ok || !data.ok) throw Error(data.error || "编译失败"); renderTokens(data.tokens); $("ast").textContent = JSON.stringify(buildAST(data.tokens), null, 2); showIR(); renderCFG(data.ir); $("assembly").textContent = data.asm; $("output").textContent = data.run_output; $("semantic").textContent = "词法分析：通过\n语法分析：通过\n语义检查：通过\n四元式生成：完成\n局部优化：" + data.raw_count + " → " + data.opt_count + " 条指令（原始/优化）\n汇编与链接：" + (data.linked ? "通过" : "未执行") + "\n运行模式：" + (raw ? "未优化" : "优化后"); $("status").textContent = "编译成功"; $("status").className = "status ok" } catch (e) { $("status").textContent = "失败"; $("status").className = "status error"; $("semantic").textContent = e.message; $("output").textContent = e.message } }
+        $("compile").onclick = () => go(false); $("rawrun").onclick = () => go(true); init();
+    </script>
+</body>
+
+</html>
