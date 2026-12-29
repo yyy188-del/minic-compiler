@@ -1,4 +1,5 @@
 import os
+import shutil
 import subprocess
 import tempfile
 
@@ -7,7 +8,7 @@ COMPILER = os.path.join(ROOT, "minic.exe")
 
 
 def run(*args, expect_ok=True):
-    p = subprocess.run(args, cwd=ROOT, text=True, capture_output=True)
+    p = subprocess.run(args, cwd=ROOT, text=True, errors='replace', capture_output=True)
     if expect_ok and p.returncode != 0:
         raise AssertionError(f"command failed: {args}\n{p.stdout}\n{p.stderr}")
     if not expect_ok and p.returncode == 0:
@@ -15,16 +16,21 @@ def run(*args, expect_ok=True):
     return p
 
 
-def compile_and_run(name, mode, stdin=None):
+def compile_and_run(name, mode, stdin=None, expected_exit=0):
     source = os.path.join(ROOT, "examples", name + ".mc")
-    with tempfile.TemporaryDirectory() as td:
+    # Windows 上 case.exe 刚退出时句柄可能尚未完全释放，TemporaryDirectory 清理
+    # 会抛 PermissionError（Python 3.8/3.9 的已知问题），这里改为手动清理并忽略错误。
+    td = tempfile.mkdtemp(prefix="minic-test-")
+    try:
         asm = os.path.join(td, "case.s")
         exe = os.path.join(td, "case.exe")
         run(COMPILER, source, mode, asm)
         run("gcc", asm, "-o", exe)
-        p = subprocess.run([exe], cwd=ROOT, input=stdin, text=True, capture_output=True)
-        assert p.returncode == 0, f"{name} {mode}: executable failed: {p.stderr}"
+        p = subprocess.run([exe], cwd=ROOT, input=stdin, text=True, errors='replace', capture_output=True)
+        assert p.returncode == expected_exit, (name, mode, p.returncode, expected_exit, p.stderr)
         return p.stdout.strip()
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
 
 
 def ir(name, mode):
@@ -41,6 +47,8 @@ def reject(name, expected_text):
 if __name__ == "__main__":
     cases = [
         ("basic", "12", None),
+        ("typed_values", "2.5\n66\n1\n1", "0.5\n"),
+        ("typed_values", "1.5\n66\n0\n1", "-0.5\n"),
         ("control", "7", None),
         ("shortcircuit", "7", None),
         ("shortcircuit_or", "7", None),
@@ -51,6 +59,7 @@ if __name__ == "__main__":
         ("repeated_expr", "70", None),
         ("repeated_runtime", "30", "3\n5\n"),
         ("dag_redefined_rep", "15\n15", "3\n5\n"),
+        ("dead_div_input", "2", "4\n"),
         ("dead_assignment", "2", None),
         ("precedence", "0", None),
         ("negative_compare", "1", None),
@@ -62,12 +71,19 @@ if __name__ == "__main__":
             got = compile_and_run(case, mode, stdin)
             assert got == expected, f"{case} {mode}: expected {expected!r}, got {got!r}"
 
+    for mode in ("--asm", "--asm-raw"):
+        assert compile_and_run("logical_return", mode, expected_exit=1) == "1"
+    reject("invalid_escape", ":2:12: error: unknown escape sequence")
+    reject("bad_read_position", ":2:12: error: use of undeclared variable")
+
     raw_ir = ir("repeated_runtime", "--ir-raw")
     optimized_ir = ir("repeated_runtime", "--ir")
     assert raw_ir.count("(*,") == 2, raw_ir
     assert optimized_ir.count("(*,") == 1, optimized_ir
 
     reject("redeclare", "redeclaration")
+    for name in ("dead_div_input", "dead_div_zero"):
+        assert "(/," in ir(name, "--ir"), name
     divzero_ir = ir("divzero", "--ir")
     assert "(/," in divzero_ir, f"division by zero was incorrectly folded: {divzero_ir}"
     reject("undeclared", "undeclared variable")
@@ -79,8 +95,8 @@ if __name__ == "__main__":
     for args in ((COMPILER, os.path.join(ROOT, "examples", "basic.mc"), "--wat"),
                  (COMPILER, os.path.join(ROOT, "examples", "basic.mc"), "--asm"),
                  (COMPILER, os.path.join(ROOT, "examples", "basic.mc"), "--ir", "extra")):
-        p = subprocess.run(args, cwd=ROOT, text=True, capture_output=True)
+        p = subprocess.run(args, cwd=ROOT, text=True, errors='replace', capture_output=True)
         assert p.returncode == 2, (args, p.returncode, p.stderr)
-    p = subprocess.run([COMPILER], cwd=ROOT, text=True, capture_output=True)
+    p = subprocess.run([COMPILER], cwd=ROOT, text=True, errors='replace', capture_output=True)
     assert p.returncode == 2, p.stderr
     print("all tests passed (optimized/raw differential plus IR assertions)")

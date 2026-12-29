@@ -1,5 +1,7 @@
+// 把已绑定的 AST 翻译为 qs 中的四元式。约定 #5 表示常量，@4 表示栈偏移，t0 是临时量，L0 是标签。
 #include "compiler.h"
 
+// 先检查容量再追加指令。复制操作数字符串，避免引用调用者稍后会复用的局部缓冲区。
 void emit(QOp op, const char *a, const char *b, const char *r)
 {
     if (nq >= MAXQ)
@@ -14,6 +16,7 @@ void emit(QOp op, const char *a, const char *b, const char *r)
     if (r)
         strncpy(q->r, r, MAXNAME - 1);
 }
+// 先用 newlabel 预留目标编号供向前跳转，等生成到目标位置时再调用 label 写入标记。
 void fresh(char *out, const char *p, int n) { sprintf(out, "%s%d", p, n); }
 void label(int id)
 {
@@ -26,33 +29,78 @@ void gencond(Node *n, int yes, int no);
 void genstmt(Node *n);
 int node_slot(Node *n);
 void gen_assign(Node *n);
+
+// 常量文本：#int、#float、#char 都用这一种写法；float 带小数点，char 写成 #ord。
+static void numtext(char *out, int ct, long v, double fv)
+{
+    if (ct == CT_FLOAT)
+    {
+        char buf[80];
+        fmtfimm(buf, fv);
+        sprintf(out, "#%s", buf);
+    }
+    else
+        sprintf(out, "#%ld", v);
+}
+// 操作数文本表示的类型：@n 查符号表，常量看小数点，临时量按调用方给的 ct。
+static int optype(const char *s, int fallback)
+{
+    if (s[0] == '#')
+        return (strchr(s, '.') || strchr(s, 'e') || strchr(s, 'E')) ? CT_FLOAT : CT_INT;
+    if (s[0] == '@')
+    {
+        int off = atoi(s + 1);
+        for (int i = 0; i < nsym; i++)
+            if (syms[i].slot == off)
+                return syms[i].ct;
+    }
+    return fallback;
+}
+// 变量槽文本：syms[].slot 保存从 rbp 向下的字节偏移。
+static void slottext(char *out, int bind)
+{
+    sprintf(out, "@%d", syms[bind].slot);
+}
+// 表达式的计算步骤追加到 qs，out 只返回结果所在的操作数名称，而不是运行时的整数值。
 void genexpr(Node *n, char *out)
 {
     if (n->k == N_CONST)
     {
-        sprintf(out, "#%ld", n->val);
+        numtext(out, n->ct, n->val, n->fv);
         return;
     }
+    // 用绑定后的字节偏移区分同名变量；int/char 占 4 字节，float 占 8 字节。
     if (n->k == N_VAR)
     {
-        sprintf(out, "@%d", (syms[n->bind].slot + 1) * 4);
+        slottext(out, n->bind);
         return;
     }
+    // 先生成子表达式，再写入新临时量。一元加号不改变数值，因此只需复制。
     if (n->k == N_UN)
     {
         char a[MAXNAME];
         genexpr(n->a, a);
         fresh(out, "t", temps++);
-        if (n->op == T_MINUS)
-            emit(Q_NEG, a, 0, out);
-        else if (n->op == T_NOT)
+        if (n->op == T_NOT)
         {
-            emit(Q_NOT, a, 0, out);
+            if(n->a->ct == CT_FLOAT){emit(Q_FCMP,a,"#0.0",out);qs[nq-1].rel=T_EQ;qs[nq-1].f=1;}
+            else emit(Q_NOT, a, 0, out);
+        }
+        else if (n->op == T_MINUS && n->ct == CT_FLOAT)
+        {
+            // 实型取负用减法 0 - a 实现，避免额外的双精度取负指令。
+            emit(Q_SUB, "#0.0", a, out);
+            qs[nq - 1].f = 1;
+        }
+        else if (n->op == T_MINUS)
+        {
+            emit(Q_NEG, a, 0, out);
         }
         else
-            emit(Q_MOV, a, 0, out);
+            {emit(Q_MOV, a, 0, out); qs[nq-1].f=n->ct==CT_FLOAT;}
         return;
     }
+    // 赋值等场景需要整数结果。两条短路路径分别向同一个临时量写 1 或 0，再在 end 汇合。
     if (n->k == N_BIN && (n->op == T_AND || n->op == T_OR))
     {
         int y = newlabel(), z = newlabel(), end = newlabel();
@@ -68,12 +116,33 @@ void genexpr(Node *n, char *out)
         label(end);
         return;
     }
+    // 普通二元运算先生成两个子树，再发出运算指令；比较共用 Q_CMP，具体关系保存在 rel。
     if (n->k == N_BIN)
     {
         char a[MAXNAME], b[MAXNAME];
         genexpr(n->a, a);
         genexpr(n->b, b);
         fresh(out, "t", temps++);
+        int fa = optype(a, n->a->ct == CT_FLOAT ? CT_FLOAT : CT_INT);
+        int fb = optype(b, n->b->ct == CT_FLOAT ? CT_FLOAT : CT_INT);
+        int isf = (fa == CT_FLOAT || fb == CT_FLOAT);
+        // 混合运算需要先把整数侧提升为 float：Q_I2F 把 int 读成 double 写回临时量。
+        if (isf && fa != CT_FLOAT)
+        {
+            char t[MAXNAME];
+            fresh(t, "t", temps++);
+            emit(Q_I2F, a, 0, t);
+            qs[nq - 1].f = 1;
+            strcpy(a, t);
+        }
+        if (isf && fb != CT_FLOAT)
+        {
+            char t[MAXNAME];
+            fresh(t, "t", temps++);
+            emit(Q_I2F, b, 0, t);
+            qs[nq - 1].f = 1;
+            strcpy(b, t);
+        }
         QOp op = Q_ADD;
         switch (n->op)
         {
@@ -90,20 +159,23 @@ void genexpr(Node *n, char *out)
             op = Q_DIV;
             break;
         default:
-            op = Q_CMP;
+            op = isf ? Q_FCMP : Q_CMP;
         }
         Quad *q = &qs[nq];
         emit(op, a, b, out);
         q->rel = n->op;
+        q->f = isf;
         return;
     }
     failat(n->line, 1, "internal: invalid expression node");
 }
+// 条件场景不必先求出完整逻辑值。yes 和 no 是调用者指定的真假出口，可递归传给子条件。
 void gencond(Node *n, int yes, int no)
 {
     char y[MAXNAME], z[MAXNAME];
     fresh(y, "L", yes);
     fresh(z, "L", no);
+    // 左侧为假直接去 no，只有为真才进入 mid 执行右侧，避免执行已被短路的运算。
     if (n->k == N_BIN && n->op == T_AND)
     {
         int mid = newlabel();
@@ -112,6 +184,7 @@ void gencond(Node *n, int yes, int no)
         gencond(n->b, yes, no);
         return;
     }
+    // 左侧为真直接去 yes，只有为假才需要检查右侧。
     if (n->k == N_BIN && n->op == T_OR)
     {
         int mid = newlabel();
@@ -120,29 +193,30 @@ void gencond(Node *n, int yes, int no)
         gencond(n->b, yes, no);
         return;
     }
+    // 交换真假出口即可表示逻辑非，不需要额外的取反指令。
     if (n->k == N_UN && n->op == T_NOT)
     {
         gencond(n->a, no, yes);
         return;
     }
-    if (n->k == N_BIN && (n->op == T_EQ || n->op == T_NE || n->op == T_LT || n->op == T_LE || n->op == T_GT || n->op == T_GE))
-    {
-        char a[MAXNAME], b[MAXNAME], v[MAXNAME];
-        genexpr(n->a, a);
-        genexpr(n->b, b);
-        fresh(v, "t", temps++);
-        Quad *q = &qs[nq];
-        emit(Q_CMP, a, b, v);
-        q->rel = n->op;
-        emit(Q_JNZ, v, y, 0);
-        emit(Q_JMP, z, 0, 0);
-        return;
-    }
     char a[MAXNAME];
+    // 普通整数也可作条件：非零为真，零为假。
     genexpr(n, a);
-    emit(Q_JNZ, a, y, 0);
+    if (n->ct == CT_FLOAT)
+    {
+        // 实型条件：先与 0.0 比较得到 0/1，再按整数跳转。
+        char v[MAXNAME];
+        fresh(v, "t", temps++);
+        emit(Q_FCMP, a, "#0.0", v);
+        qs[nq - 1].rel = T_NE;
+        qs[nq - 1].f = 1;
+        emit(Q_JNZ, v, y, 0);
+    }
+    else
+        emit(Q_JNZ, a, y, 0);
     emit(Q_JMP, z, 0, 0);
 }
+// 沿 next 顺序生成同层语句，遇到块再递归。声明已分配栈槽，没有初始化操作要生成。
 void genstmt(Node *n)
 {
     for (; n; n = n->next)
@@ -159,6 +233,7 @@ void genstmt(Node *n)
             gen_assign(n);
             continue;
         }
+        // 真分支结束后必须跳过假分支。没有 else 时 c 为空，genstmt 不会追加指令。
         if (n->k == N_IF)
         {
             int yes = newlabel(), no = newlabel(), end = newlabel();
@@ -173,6 +248,7 @@ void genstmt(Node *n)
             label(end);
             continue;
         }
+        // 回跳目标是 test 而非 body，确保每轮进入循环体前都重新判断。
         if (n->k == N_WHILE)
         {
             int test = newlabel(), body = newlabel(), end = newlabel();
@@ -186,12 +262,14 @@ void genstmt(Node *n)
             label(end);
             continue;
         }
+        // 初始化放在 test 之前，只执行一次。循环体 d 先于迭代 c 执行，再回到 test。
         if (n->k == N_FOR)
         {
             if (n->a)
                 gen_assign(n->a);
             int test = newlabel(), body = newlabel(), step = newlabel(), end = newlabel();
             label(test);
+            // 省略条件表示始终成立，直接跳到 body，不对空指针生成表达式。
             if (n->b)
                 gencond(n->b, body, end);
             else
@@ -216,6 +294,7 @@ void genstmt(Node *n)
             char a[MAXNAME] = "#0";
             if (n->a)
                 genexpr(n->a, a);
+            if(n->a && n->a->ct==CT_FLOAT){char t[MAXNAME];fresh(t,"t",temps++);emit(Q_F2I,a,0,t);strcpy(a,t);}
             emit(Q_RET, a, 0, 0);
             continue;
         }
@@ -224,17 +303,21 @@ void genstmt(Node *n)
             char a[MAXNAME];
             genexpr(n->a, a);
             emit(Q_PRINT, a, 0, 0);
+            qs[nq-1].f=n->a->ct==CT_FLOAT;
             continue;
         }
+        // Q_SCAN 的 a 指定写入位置，不是读取该变量原来的值。
         if (n->k == N_SCAN)
         {
             char v[MAXNAME];
-            sprintf(v, "@%d", (node_slot(n) + 1) * 4);
+            slottext(v, n->bind);
             emit(Q_SCAN, v, 0, 0);
+            qs[nq - 1].f = n->ct == CT_FLOAT;
             continue;
         }
     }
 }
+// 打印 IR 时把比较关系还原为源语言符号，后端则用 cc 转成机器条件码。
 const char *relname(TK k)
 {
     switch (k)
@@ -255,6 +338,7 @@ const char *relname(TK k)
         return "?";
     }
 }
+// 文本格式把跳转目标放在最后一栏；内部 Q_JMP 从 a 取目标，Q_JNZ 从 b 取目标。
 void printir(FILE *f)
 {
     for (int i = 0; i < nq; i++)
@@ -272,10 +356,10 @@ void printir(FILE *f)
         case Q_SUB:
         case Q_MUL:
         case Q_DIV:
-            fprintf(f, "(%s, %s, %s, %s)\n", q->op == Q_ADD ? "+" : q->op == Q_SUB ? "-"
-                                                                : q->op == Q_MUL   ? "*"
-                                                                                   : "/",
-                    q->a, q->b, q->r);
+            fprintf(f, "(%s%s, %s, %s, %s)\n", q->op == Q_ADD ? "+" : q->op == Q_SUB ? "-"
+                                                                : q->op == Q_MUL ? "*"
+                                                                                 : "/",
+                    q->f ? "f" : "", q->a, q->b, q->r);
             break;
         case Q_NEG:
             fprintf(f, "(neg, %s, -, %s)\n", q->a, q->r);
@@ -284,7 +368,14 @@ void printir(FILE *f)
             fprintf(f, "(!, %s, -, %s)\n", q->a, q->r);
             break;
         case Q_CMP:
-            fprintf(f, "(cmp%s, %s, %s, %s)\n", relname(q->rel), q->a, q->b, q->r);
+        case Q_FCMP:
+            fprintf(f, "(cmp%s%s, %s, %s, %s)\n", q->op == Q_FCMP ? "f" : "", relname(q->rel), q->a, q->b, q->r);
+            break;
+        case Q_I2F:
+            fprintf(f, "(itof, %s, -, %s)\n", q->a, q->r);
+            break;
+        case Q_F2I:
+            fprintf(f, "(ftoi, %s, -, %s)\n", q->a, q->r);
             break;
         case Q_JMP:
             fprintf(f, "(jump, -, -, %s)\n", q->a);
@@ -304,27 +395,21 @@ void printir(FILE *f)
         }
     }
 }
+// 把 @ 字节偏移还原成临时量的槽号；临时量按 8 字节槽统一放在变量之后。
+// 变量不再按整数槽号索引，后端直接用 [rbp-offset] 访问。
 int slotof(const char *s)
 {
-    if (s[0] == '@')
-        return atoi(s + 1) / 4 - 1;
     if (s[0] == 't' && isdigit((unsigned char)s[1]))
-        return slots + atoi(s + 1);
-    for (int i = nsym - 1; i >= 0; i--)
-        if (!strcmp(syms[i].name, s))
-            return syms[i].slot;
+        return slots + (atoi(s + 1) + 1) * 8;
+    if(s[0] == '@') return atoi(s+1);
     return -1;
 }
-int node_slot(Node *n)
-{
-    if (n->bind < 0 || n->bind >= nsym)
-        return -1;
-    return syms[n->bind].slot;
-}
+// 先计算右值再写目标，保证 i = i + 1 读取的是更新前的 i。
 void gen_assign(Node *n)
 {
     char v[MAXNAME], dst[MAXNAME];
     genexpr(n->a, v);
-    sprintf(dst, "@%d", (node_slot(n) + 1) * 4);
+    slottext(dst, n->bind);
     emit(Q_MOV, v, 0, dst);
+    qs[nq-1].f=n->a->ct==CT_FLOAT;
 }

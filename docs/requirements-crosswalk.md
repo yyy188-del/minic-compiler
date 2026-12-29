@@ -6,7 +6,7 @@
 | 语法分析：选用分析方法、构造语法树 | 递归下降 parser，生成 AST | `parser.c`；语法错误用例 | 给出与实现匹配的无二义性文法，说明优先级、结合性和 if/else 匹配规则；不要笼统声称完整文法均为 LL(1) |
 | 语义分析：定义、类型、作用域等检查 | 支持 int 子集、词法作用域、内层遮蔽和当前作用域重复声明检查 | `semantic.c`；`scope.mc`、`nested_scope.mc`、`redeclare.mc`、`undeclared.mc` | 只有 int；没有完整 C 类型系统和未初始化变量诊断 |
 | 中间代码：四元式、语法制导翻译 | AST 到四元式的串联翻译；控制流用标签/跳转；短路逻辑用分支 | `ir.c`；`--ir-raw`；控制流和短路示例 | 说明四元式字段、操作数表示、表达式和控制流翻译规则 |
-| 可选优化：基本块内已知量合并、冗余计算消除、复写传播、无用赋值删除；要求设计 DAG 构造/还原算法 | 实现常量/复制传播、选定常量折叠、基本块内值编号与重复纯表达式共享、保守死定义删除 | `optimizer.c`；`--ir` 对比 `--ir-raw`；`repeated_runtime.mc`、`dag_redefined_rep.mc` | 覆盖上述技术的基本形式，但不是完整优化器：代数化简有限；值编号采用 DAG 风格节点共享直接改写 IR，没有单独输出完整图再统一重建所有语句；不做跨基本块数据流分析 |
+| 可选优化：基本块内已知量合并、冗余计算消除、复写传播、无用赋值删除；要求设计 DAG 构造/还原算法 | 实现常量/复制传播、选定常量折叠、基本块内值编号与重复纯表达式共享、保守死定义删除 | `optimizer.c`；`--ir` 对比 `--ir-raw`；`repeated_runtime.mc`、`dag_redefined_rep.mc` | Explicit DAG construction and reconstruction within straight-line computation regions; no global data-flow analysis. |
 | 可选目标代码：指定目标平台，至少包含加法/乘法等指令 | 生成 GNU Intel-syntax x86-64 汇编，使用 MinGW-w64 GCC 汇编/链接 | `backend.c`；`--asm`；执行测试用例 | 说明 Windows x86-64、栈槽和 ABI 假设；编译器生成 `.s`，GCC 负责汇编和链接，不编译 MiniC 源码 |
 | 辅助功能：文件输入、过程信息、错误类型和位置 | 文件读取、token/IR/汇编输出；词法/语法/语义诊断包含源文件与行列信息 | `core.c`、`main.c`；错误示例 | 失败时首错退出，不做语法恢复 |
 | 语言规范、模块划分、注释与工程说明 | 多文件模块结构，接口集中于 `compiler.h`，并提供 README 与语言/需求文档 | `compiler.h`、`core.c`、`lexer.c`、`parser.c`、`semantic.c`、`ir.c`、`optimizer.c`、`backend.c`、`main.c` | 当前模块划分已完成；说明各模块职责，勿再描述为单文件 `minic.c` 原型 |
