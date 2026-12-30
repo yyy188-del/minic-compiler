@@ -16,6 +16,8 @@ def run(*args, expect_ok=True):
     return p
 
 
+
+# 分别检验编译、汇编链接和执行。生成程序的退出码按样例解释，return 1 不表示编译失败。
 def compile_and_run(name, mode, stdin=None, expected_exit=0):
     source = os.path.join(ROOT, "examples", name + ".mc")
     # Windows 上 case.exe 刚退出时句柄可能尚未完全释放，TemporaryDirectory 清理
@@ -76,10 +78,13 @@ if __name__ == "__main__":
     reject("invalid_escape", ":2:12: error: unknown escape sequence")
     reject("bad_read_position", ":2:12: error: use of undeclared variable")
 
+    # 单看输出 30 不足以证明优化发生：乘法条数检验 DAG，共享结果后 @12 消失检验死写删除。
     raw_ir = ir("repeated_runtime", "--ir-raw")
     optimized_ir = ir("repeated_runtime", "--ir")
     assert raw_ir.count("(*,") == 2, raw_ir
     assert optimized_ir.count("(*,") == 1, optimized_ir
+
+    assert "@12" in raw_ir and "@12" not in optimized_ir, optimized_ir
 
     reject("redeclare", "redeclaration")
     for name in ("dead_div_input", "dead_div_zero"):

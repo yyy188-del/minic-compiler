@@ -86,6 +86,8 @@ typedef enum
     N_CONST
 } NK;
 // NK 区分节点用途。解析时记录 name，语义分析再把 bind 填成 syms 的下标。
+// Node 表示源码结构，而 Sym 表示一次声明：不同的 N_VAR 可以通过 bind 指向同一个 Sym。
+// 注意不要用 name 判断两个变量是否相同，内外层块可以声明拼写相同的名字。
 typedef struct Node Node;
 struct Node
 {

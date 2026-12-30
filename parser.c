@@ -16,6 +16,8 @@ Node *expr(void);
 Node *stmt(void);
 Node *block(void);
 // 数字和变量形成叶子。先复制当前 Token，因为 accept 成功后游标已指向下一项。
+// 阅读表达式分析时，从 expr → land → eq → rel → add → mul → primary 跟进。
+// 例如 a+b*c：mul 先返回 b*c 子树；add 只负责把它接到加号右侧，不在此计算数值。
 Node *primary(void)
 {
     Token t = *cur();
@@ -74,6 +76,8 @@ Node *primary(void)
 Node *mul(void)
 {
     Node *n = primary();
+    // cur() 返回当前 Token 的地址；箭头 ->k 表示取它的种别。|| 表示两种情况满足一种即可。
+    // 读 a*b+c 时，循环处理完 *b 就在 + 处停下，不消费 +；外层 add 会接着读它。
     while (cur()->k == T_MUL || cur()->k == T_DIV)
     {
         Token t = *cur();
@@ -192,6 +196,9 @@ Node *block(void)
     while (cur()->k != T_RB && cur()->k != T_EOF)
     {
         Node *x = stmt();
+        // 举例：读到块内第一句时，tail 是 n->a 的地址，*tail = x 就是 n->a = x。
+        // 下面的 & 取地址：如果 x 是单个节点，循环后 tail 指向 x->next 这个指针字段；
+        // 读到第二句时，同一句 *tail = x 写入的已是上一句的 next，而不是块的开头。
         *tail = x;
         while (*tail)
             tail = &(*tail)->next;

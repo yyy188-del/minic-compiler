@@ -67,6 +67,8 @@ static int var_type(Node *n, const char *what)
     n->ct = syms[i].ct;
     return n->ct;
 }
+// 这次遍历只建立语义信息，不执行程序：即便条件恒假，分支内的未声明名字也要报错。
+// 离开本阶段后，IR 可凭 bind 找具体变量，凭表达式 ct 决定是否插入类型提升。
 void semantic(Node *n)
 {
     if (!n)
@@ -105,6 +107,8 @@ void semantic(Node *n)
         }
         syms[nsym].active = 1;
         syms[nsym].ct = n->ct;
+        // 例如 nsym 原为 2，本次声明写在 syms[2]。后置 ++ 先把 2 赋给 bind，再让 nsym 变成 3。
+        // bind 是符号表下标，不是运行时的变量值；变量的实际存储位置记录在 syms[2].slot。
         n->bind = nsym++;
         return;
     }

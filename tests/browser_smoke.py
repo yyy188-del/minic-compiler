@@ -4,6 +4,9 @@ import sys, tempfile, threading, subprocess, shutil, re
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from visualizer import Handler, ThreadingHTTPServer
 
+
+# 仅在测试服务增加 /probe：用同源 iframe 调用真实页面的 go()，从最终 DOM 读结果，
+# 而非直接断言 API 响应。这也覆盖了页面选择运行模式、渲染 AST 和显示诊断的路径。
 class Probe(Handler):
     def do_GET(self):
         if self.path != '/probe': return super().do_GET()

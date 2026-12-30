@@ -6,6 +6,8 @@ void emit(QOp op, const char *a, const char *b, const char *r)
 {
     if (nq >= MAXQ)
         failat(1, 1, "IR limit exceeded");
+    // & 是取地址：若目前有 5 条指令，q 指向 qs[5]，nq 随后变为 6。
+    // 下面给 q->op、q->a 等字段赋值，就是直接填写数组中的第 6 条指令，不是填写副本。
     Quad *q = &qs[nq++];
     memset(q, 0, sizeof *q);
     q->op = op;
@@ -105,6 +107,8 @@ void genexpr(Node *n, char *out)
     {
         int y = newlabel(), z = newlabel(), end = newlabel();
         fresh(out, "t", temps++);
+        // 以 x=a&&b 为例：编译时并不知道 a、b，所以这里不是在 C 里求真假，
+        // 而是生成运行时分支。下面两个 Q_MOV 写的是同一个 out；执行程序时只会走到其中一个。
         gencond(n, y, z);
         label(y);
         emit(Q_MOV, "#1", 0, out);
@@ -116,7 +120,7 @@ void genexpr(Node *n, char *out)
         label(end);
         return;
     }
-    // 普通二元运算先生成两个子树，再发出运算指令；比较共用 Q_CMP，具体关系保存在 rel。
+    // 普通二元运算先生成左右子树，再按操作数选整数或实型路径；比较用 Q_CMP/Q_FCMP，rel 区分具体关系。
     if (n->k == N_BIN)
     {
         char a[MAXNAME], b[MAXNAME];
@@ -289,6 +293,8 @@ void genstmt(Node *n)
             label(end);
             continue;
         }
+        // 源语言只有 int main()。有实型返回值时先显式截断；裸 return 使用 #0。
+        // 和 printf 不同，这里的目标类型由函数入口决定，不由表达式决定。
         if (n->k == N_RETURN)
         {
             char a[MAXNAME] = "#0";
@@ -395,7 +401,7 @@ void printir(FILE *f)
         }
     }
 }
-// 把 @ 字节偏移还原成临时量的槽号；临时量按 8 字节槽统一放在变量之后。
+// 将 IR 操作数换成 rbp 以下的字节偏移：@n 已是偏移，tN 位于变量区之后的第 N 个临时槽。
 // 变量不再按整数槽号索引，后端直接用 [rbp-offset] 访问。
 int slotof(const char *s)
 {

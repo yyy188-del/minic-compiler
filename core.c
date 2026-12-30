@@ -12,6 +12,8 @@ Quad qs[MAXQ];
 int nq, temps, labels;
 int symsize(int ct) { return ct == CT_FLOAT ? 8 : 4; }
 const char *ctname(int ct) { return ct == CT_FLOAT ? "float" : ct == CT_CHAR ? "char" : "int"; }
+// IR 以文本保存立即数。即使值恰好等于整数，也要把 double 的 2 写成 2.0，
+// 否则之后仅凭操作数文本区分类型时，会把它当作整数。
 void fmtfimm(char *out, double v) {
     sprintf(out, "%.17g", v);
     if (!strpbrk(out, ".eE")) strcat(out, ".0");

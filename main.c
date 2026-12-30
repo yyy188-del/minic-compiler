@@ -49,11 +49,15 @@ int main(int argc, char **argv)
         return 0;
     }
     // program 只解析一个 main。检查 T_EOF 可拒绝右花括号后多出的内容，例如第二个函数。
+    // root 不是源码字符串，而是指向语法树根节点的指针。下面三个阶段拿的是同一棵树：
+    // program 建树，semantic 在节点上填绑定和类型，genstmt 读这些信息并另写四元式数组 qs。
     Node *root = program();
     expect(T_EOF, "end of file");
     // 先把变量引用绑定到具体声明，生成四元式时才知道同名变量各自使用哪个栈槽。
     semantic(root);
     genstmt(root);
+    // 在 IR 末尾补函数的自然出口：最后一个基本块若没有 return，就返回 0。
+    // 先前分支中已有的 return 仍直接结束函数，不会执行这个默认返回。
     if(!nq || qs[nq-1].op != Q_RET) emit(Q_RET,"#0",0,0);
     // 两种 raw 模式都保留原始 qs，便于用同一份源码对照优化前后的 IR 和汇编。
     int raw = !strcmp(mode, "--ir-raw") || !strcmp(mode, "--asm-raw");

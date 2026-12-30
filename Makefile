@@ -13,6 +13,7 @@ minic.exe: $(SOURCES) compiler.h
 test: minic.exe
 	$(PYTHON) tests/run_tests.py
 
+# 两次翻译的输入不同：minic.exe 把 MiniC 变成汇编，GCC 再把汇编链接成可执行程序。
 run-basic: minic.exe
 	./minic.exe examples/basic.mc --asm out.s
 	$(CC) out.s -o basic.exe

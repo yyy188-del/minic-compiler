@@ -53,12 +53,14 @@ class Handler(BaseHTTPRequestHandler):
             source = request.get("source", "")
             stdin = request.get("stdin", "")
             raw_run = bool(request.get("run_raw"))
+            # 每次请求使用独立工作目录，同名 input.mc 和 output.s 不会覆盖另一个请求的文件。
             with tempfile.TemporaryDirectory(prefix="minic-viz-") as td:
                 td = Path(td)
                 mc, asm, exe = td / "input.mc", td / "output.s", td / "program.exe"
                 mc.write_text(source, encoding="utf-8")
                 def compiler(*args):
                     return run([str(COMPILER), str(mc), *args], cwd=td)
+                # 同一份源码分别调用命令行接口，获取可对照的真实输出。raw_run 只选择最终运行的汇编版本。
                 tokens = compiler("--tokens")
                 if tokens.returncode:
                     raise RuntimeError(tokens.stderr.strip() or tokens.stdout.strip())
@@ -75,6 +77,7 @@ class Handler(BaseHTTPRequestHandler):
                 asm_text = asm.read_text(encoding="utf-8", errors="replace")
                 linked = False
                 output = "未找到 gcc，已跳过汇编链接和运行。"
+                # 输入到这里已经是汇编，而不是 MiniC。链接成功后才把页面输入传给生成的程序。
                 gcc = run(["gcc", str(asm), "-o", str(exe)], cwd=td)
                 if gcc.returncode == 0:
                     linked = True

@@ -210,6 +210,8 @@ void lex(void)
             col++;
             t.k = T_CHAR;
             t.v = cv;
+            // 同一常量保留两种表示：语义和 IR 使用解码后的数值 cv，
+            // Token 面板使用源码切片（包括引号与反斜杠），否则换行转义会拆散输出行。
             size_t len = (size_t)(col - c);
             memcpy(t.s, src + i - len, len);
             t.s[len] = 0;
@@ -327,6 +329,8 @@ void lex(void)
         // 最后一个位置留给 T_EOF，即使源码为空，解析器也有明确的结束标记。
         if (nt >= MAXTOK - 1)
             failat(l, c, "too many tokens");
+        // 若 nt 原来是 3，这句把整个 Token t 复制到 ts[3]，然后 nt 变为 4。
+        // 因此下次循环可以复用局部变量 t，不会覆盖刚存好的那个单词。
         ts[nt++] = t;
     }
     ts[nt++] = (Token){.k = T_EOF, .line = line, .col = col};

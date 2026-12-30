@@ -1,6 +1,7 @@
-// 局部优化分三步：传播并化简、按值编号复用表达式、清理死定义。所有判断都限制在当前基本块。
+/* 优化分两层：块内用传播与值 DAG 减少重复计算；跨块沿控制流图判断哪些结果还需要。
+   例如 x=a*b+a*b：两次乘法能共享，是因为操作数的值未变；能否删掉写 x，
+   则要看所有后继是否还读取 x。这两个问题分别由 rebuild_region 和 transfer 处理。 */
 #include "compiler.h"
-static int tempname(const char *s) { return s[0] == 't' && isdigit((unsigned char)s[1]); }
 // 这里只统计把结果写入 r 的指令。Q_SCAN 写的是 a，需要单独处理。
 static int defines(Quad *q) { return q->op == Q_MOV || q->op == Q_ADD || q->op == Q_SUB || q->op == Q_MUL || q->op == Q_DIV || q->op == Q_NEG || q->op == Q_NOT || q->op == Q_CMP || q->op == Q_FCMP || q->op == Q_I2F || q->op == Q_F2I; }
 // 假设记录了 x = y，改写 x 或 y 都会使这条替换规则失效。删除后原位置移入新项，需再次检查。
@@ -21,15 +22,6 @@ static void kill_facts(char names[][MAXNAME], char vals[][MAXNAME], int *count, 
             k++;
     }
 }
-// 只有读取操作数才算使用。跳转目标是标签，scanf 的地址是写入目标，都不是对旧值的读取。
-static int uses(Quad *q, const char *name)
-{
-    if ((q->op == Q_MOV || q->op == Q_NEG || q->op == Q_NOT || q->op == Q_JNZ || q->op == Q_PRINT || q->op == Q_RET || q->op == Q_I2F || q->op == Q_F2I) && !strcmp(q->a, name))
-        return 1;
-    if ((q->op == Q_ADD || q->op == Q_SUB || q->op == Q_MUL || q->op == Q_DIV || q->op == Q_CMP || q->op == Q_FCMP) && (!strcmp(q->a, name) || !strcmp(q->b, name)))
-        return 1;
-    return 0;
-}
 static long immval(const char *s) { return strtol(s + 1, 0, 10); }
 static void setimm(char *s, long v) { sprintf(s, "#%ld", v); }
 // 处理左闭右开区间 [begin, end)。数组可复用，但每块从 nc = 0 开始，不能假定前驱路径的值一致。
@@ -42,6 +34,8 @@ static ValueNode graph[4*MAXQ+1];
 static Binding binding[3*MAXQ+1];
 static WriteEvent event[MAXQ];
 static int nv, nb;
+// 每个名字首次出现时先建立代表其入口值的叶子。名字是存储位置，value 是该位置当前持有的值；
+// 写入只更新绑定，不改动旧节点，因而重写 a 不会改变此前用旧 a 算出的乘积。
 static int symbol_id(const char *name)
 {
     for(int i=0;i<nb;i++) if(!strcmp(binding[i].name,name)) return i;
@@ -68,6 +62,8 @@ static void rebuild_region(int lo,int hi)
         binding[dst].value=v;
         event[i-lo]=(WriteEvent){v,dst,q->op==Q_MOV,q->f};
     }
+    // 上一遍建立了值图和按原顺序排列的写事件，现在把绑定退回区域入口，再逐条还原。
+    // 某个节点存在不代表它还可读取：只有 holder 找到当前仍保存它的名字，才能直接复制。
     for(int k=0;k<nb;k++) binding[k].value=binding[k].initial;
     for(int i=lo;i<hi;i++) {
         WriteEvent e=event[i-lo]; ValueNode n=graph[e.value];
@@ -199,82 +195,99 @@ void optimize_block(int begin, int end)
             nc++;
         }
     }
+    // 只对连续的定义指令建一张 DAG。遇到输入、输出或跳转就结束区域，不把运算挪过这些指令。
     for(int i=begin;i<end;){
         if(!defines(&qs[i])){i++;continue;}
         int j=i+1; while(j<end && defines(&qs[j])) j++;
         rebuild_region(i,j); i=j;
     }
-    /* 第三遍：逆序检查定义。临时量可能在后续基本块被读取（例如 && / || 的值在
-       两个分支块里分别写入，再在汇合块使用），因此要扫描整段 IR 而不是只看本块。
-       源变量可能在下一块使用，只有本块内先被覆盖、此前又没有读取时才删除旧定义。 */
-    for (int i = end - 1; i >= begin; i--)
-        if (defines(&qs[i]))
-        {
-            int dead = 0;
-            if (tempname(qs[i].r))
-            {
-                dead = 1;
-                for (int j = i + 1; j < nq; j++)
-                    if (uses(&qs[j], qs[i].r))
-                    {
-                        dead = 0;
-                        break;
-                    }
-            }
-            else
-            {
-                for (int j = i + 1; j < end; j++)
-                {
-                    if (uses(&qs[j], qs[i].r))
-                        break;
-                    if (defines(&qs[j]) && !strcmp(qs[j].r, qs[i].r))
-                    {
-                        dead = 1;
-                        break;
-                    }
-                    if (qs[j].op == Q_SCAN && !strcmp(qs[j].a, qs[i].r))
-                    {
-                        dead = 1;
-                        break;
-                    }
-                }
-            }
-            // 先标记而不移动指令，保持当前块及后续块的下标稳定。
-            /* Integer division may trap even when its result is dead. */
-            if (dead && !(qs[i].op == Q_DIV && !qs[i].f))
-                qs[i].op = (QOp)-1;
-        }
+ }
+
+/* CFG edges refer to original instruction ranges until the final compaction. */
+typedef struct { int lo, hi, jump, fall; } Block;
+static Block blocks[MAXQ];
+static int target[MAXQ];
+typedef unsigned long long Bits;
+// 位集合不能混淆 t0 和 @4。临时量直接用编号；变量偏移按 4 字节压缩后放到另一区间。
+// 这里的编号只用于分析，不是后端的实际栈地址。立即数和标签不占活跃位。
+static int value_id(const char *s)
+{
+    if (*s == 't') return atoi(s+1);
+    if (*s == '@') return temps + atoi(s+1)/4;
+    return -1; /* immediate, label or absent operand */
 }
-// 标签可能是跳转入口，因此先结束前一块并保留标签。到达 nq 时还要处理没有跳转结尾的最后一块。
+static void read_value(Bits *live, const char *name)
+{
+    int v=value_id(name);
+    if(v>=0) live[v/64] |= 1ULL << (v%64);
+}
+/* Backward demand transfer: a removable dead definition needs no inputs.
+   In the solve phase nothing is modified; only the final replay marks deletion. */
+static void transfer(Block b, Bits *live, int mark)
+{
+    for(int i=b.hi-1;i>=b.lo;i--){
+        Quad *q=&qs[i];
+        if(defines(q) || q->op==Q_SCAN){
+            int v=value_id(q->op==Q_SCAN?q->a:q->r);
+            if(v<0) failat(1,1,"internal CFG: invalid destination");
+            // 把活跃集合当作一排开关：每个 64 位整数放 64 个开关。例如 v=70 属于 live[1] 的第 6 位（从 0 数）。
+            // 1ULL << 6 只点亮那一位；live[1] & mask 非零就表示后续还需要这个值。下方 &= ~mask 只清这一位。
+            Bits mask=1ULL<<(v%64);
+            if(!(live[v/64]&mask) && q->op!=Q_SCAN && !(q->op==Q_DIV && !q->f)){
+                if(mark) q->op=(QOp)-1;
+                continue;
+            }
+            // 倒着经过一次写入时，后面需要的是新值，不是目的地的旧值。先清目标位，再加入源。
+            // 这个次序能正确处理 x=x+1；scanf 只定义 x，不会把输入前的 x 重新标成活跃。
+            live[v/64] &= ~mask;
+            if(q->op!=Q_SCAN){read_value(live,q->a);read_value(live,q->b);}
+        }else if(q->op==Q_PRINT || q->op==Q_JNZ || q->op==Q_RET) read_value(live,q->a);
+    }
+}
 void optimize(void)
 {
-    int start = 0;
-    for (int i = 0; i <= nq; i++)
-    {
-        if (i == nq)
-        {
-            if (i > start)
-                optimize_block(start, i);
-            break;
-        }
-        if (qs[i].op == Q_LABEL)
-        {
-            if (i > start)
-                optimize_block(start, i);
-            start = i + 1;
-            continue;
-        }
-        // 跳转或返回结束当前块，但它们仍可能读取条件或返回值，故区间要包含第 i 条。
-        if (qs[i].op == Q_JMP || qs[i].op == Q_JNZ || qs[i].op == Q_RET)
-        {
-            optimize_block(start, i + 1);
-            start = i + 1;
-        }
+    if(!nq) return;
+    int count=0, words=(temps+slots/4+1+63)/64;
+    // 先切块并登记标签，后连边：向前跳转的目标此时可能还没扫描到。hi 指向块尾后一条。
+    for(int i=0;i<nq;){
+        int lo=i++;
+        while(i<nq && qs[i].op!=Q_LABEL && qs[i-1].op!=Q_JMP && qs[i-1].op!=Q_JNZ && qs[i-1].op!=Q_RET) i++;
+        blocks[count]=(Block){lo,i,-1,-1};
+        if(qs[lo].op==Q_LABEL) target[atoi(qs[lo].a+1)]=count;
+        optimize_block(lo,i);
+        count++;
     }
-    // 按原顺序把未标记的指令移到前面，w 就是压缩后有效的四元式数量。
-    int w = 0;
-    for (int i = 0; i < nq; i++)
-        if ((int)qs[i].op != -1)
-            qs[w++] = qs[i];
-    nq = w;
+    // jump 是显式目标，fall 是顺序后继。条件跳转两者都要保留；无条件跳转没有 fall，return 没有后继。
+    for(int k=0;k<count;k++){
+        Block *b=&blocks[k]; Quad *q=&qs[b->hi-1];
+        if(q->op==Q_JMP || q->op==Q_JNZ) b->jump=target[atoi((q->op==Q_JMP?q->a:q->b)+1)];
+        if(q->op!=Q_JMP && q->op!=Q_RET && k+1<count) b->fall=k+1;
+    }
+    Bits *in=calloc((size_t)count*words,sizeof *in), *live=malloc(words*sizeof *live);
+    if(!in || !live) failat(1,1,"out of memory in CFG analysis");
+    /* Union successor demands, including loop back edges, to a fixed point. */
+    int stable=0;
+    for(;;){
+        int changed=0;
+        for(int k=count-1;k>=0;k--){
+            Block b=blocks[k];
+            // in 是按块连续存放的表：块 k 的第 j 个字在 in[k*words+j]。后继为 -1 表示没有这条边，取空集 0。
+            // 这里用按位或 |，不是逻辑或 ||：若两条路分别需要 x 和 y，合并后两个变量的位都必须保留。
+            for(int j=0;j<words;j++) live[j]=(b.jump<0?0:in[b.jump*words+j]) | (b.fall<0?0:in[b.fall*words+j]);
+            transfer(b,live,stable);
+            // in+k*words 指向本块旧的入口集合；live 是刚逆推出来的新集合。memcmp 返回 0 才表示相同。
+            // 不同就复制新集合并设置 changed，使下一轮能把这次变化传到前驱块。
+            if(memcmp(in+k*words,live,words*sizeof *live)){
+                memcpy(in+k*words,live,words*sizeof *live);changed=1;
+            }
+        }
+        // 一轮没有变化只说明需求已稳定。再完整扫描一次（mark=1）才真正标记删除，
+        // 避免循环回边的需求还没传回来时就丢掉必要定义。最后统一压缩，保证块下标在分析中不变。
+        if(stable) break;
+        stable=!changed;
+    }
+    free(in);free(live);
+    int w=0;
+    for(int i=0;i<nq;i++) if((int)qs[i].op!=-1) qs[w++]=qs[i];
+    nq=w;
 }

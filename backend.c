@@ -1,8 +1,7 @@
 // 将 qs 翻译成 Windows x86-64 汇编。
 // 整数按 32 位读写，地址和栈指针使用 64 位寄存器。
 #include "compiler.h"
-// # 后面是立即数，@ 后面已是字节偏移；临时量先由 
-// slotof 求出槽号，再换算成偏移。
+// # 后面是立即数，@ 后面已是字节偏移；对临时量，slotof 直接给出相对 rbp 的字节偏移。
 static void loadop(FILE *f, const char *s, const char *reg)
 {
     if (s[0] == '#')
@@ -73,8 +72,10 @@ void asmout(const char *outpath)
         perror(outpath);
         exit(1);
     }
-    // 变量和临时量每槽 4 字节。加 15 再清除低 4 位，
-    // 向上对齐到 16 字节，便于后续调用库函数。
+    // slots 已包含变量大小和对齐填充；每个临时量另留 8 字节，以容纳整数或 double。
+    // 把两部分之和向上取整到 16 字节，使调用库函数前的栈对齐不被破坏。
+    // 例如变量区用了 12 字节、另有 1 个临时量，就需要 20 字节。加 15 得 35，
+    // 再用 & ~15 清掉低四位得到 32：至少够用，又是 16 的倍数。这是在算空间，不是在读变量。
     int frame = ((slots + temps * 8) + 15) & ~15;
     fprintf(f, ".intel_syntax noprefix\n.text\n.globl main\nmain:\n    push rbp\n    mov rbp, rsp\n    sub rsp, %d\n", frame ? frame : 16);
     for (int i = 0; i < nq; i++)
@@ -153,9 +154,8 @@ void asmout(const char *outpath)
             fprintf(f, "    set%s al\n    movzx eax, al\n", cc(q->rel));
             storeop(f, q->r, "eax");
             break;
-        // 实型比较：ucomisd 设置 ZF/CF/PF，用同一组条件码。NaN 会让 e/ne 之外的条件为假，
-        // 与 C 的“参与比较的值为 NaN 则比较为假（!= 为真）”一致；sete 在无序时也为真，
-        // 这里对 == 和 != 单独处理：NaN 时 == 为假、!= 为真。
+        // ucomisd 用 CF/ZF 表示大小关系，不能复用整数的有符号条件码。
+        // 出现 NaN 时 PF=1（无序）；用 setnp 排除它，只有 != 用 setp 把无序并入真值。
         case Q_FCMP:
         {
             
@@ -199,6 +199,7 @@ void asmout(const char *outpath)
             fprintf(f, "    sub rsp, 32\n");
             if (q->f)
             {
+                // Win64 可变参数：第二个实参是 double，同一位模式需要同时出现在 xmm1 和 rdx。
                 loadf(f, q->a, "xmm1");
                 fprintf(f, "    movq rdx, xmm1\n    lea rcx, [rip+.Lfmtf]\n    call printf\n    add rsp, 32\n");
             }
