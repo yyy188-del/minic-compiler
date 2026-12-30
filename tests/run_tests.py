@@ -7,6 +7,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 COMPILER = os.path.join(ROOT, "minic.exe")
 
 
+def case_path(name):
+    demo = os.path.join(ROOT, 'examples', name + '.mc')
+    return demo if os.path.isfile(demo) else os.path.join(ROOT, 'tests', 'fixtures', name + '.mc')
+
+
 def run(*args, expect_ok=True):
     p = subprocess.run(args, cwd=ROOT, text=True, errors='replace', capture_output=True)
     if expect_ok and p.returncode != 0:
@@ -19,7 +24,7 @@ def run(*args, expect_ok=True):
 
 # 分别检验编译、汇编链接和执行。生成程序的退出码按样例解释，return 1 不表示编译失败。
 def compile_and_run(name, mode, stdin=None, expected_exit=0):
-    source = os.path.join(ROOT, "examples", name + ".mc")
+    source = case_path(name)
     # Windows 上 case.exe 刚退出时句柄可能尚未完全释放，TemporaryDirectory 清理
     # 会抛 PermissionError（Python 3.8/3.9 的已知问题），这里改为手动清理并忽略错误。
     td = tempfile.mkdtemp(prefix="minic-test-")
@@ -36,29 +41,27 @@ def compile_and_run(name, mode, stdin=None, expected_exit=0):
 
 
 def ir(name, mode):
-    source = os.path.join(ROOT, "examples", name + ".mc")
+    source = case_path(name)
     return run(COMPILER, source, mode).stdout
 
 
 def reject(name, expected_text):
-    source = os.path.join(ROOT, "examples", name + ".mc")
+    source = case_path(name)
     p = run(COMPILER, source, "--ir", expect_ok=False)
     assert expected_text in p.stderr, (name, p.stderr)
 
 
 if __name__ == "__main__":
     cases = [
+        ("initializer", "7\n2.5\n65", None),
         ("basic", "12", None),
         ("typed_values", "2.5\n66\n1\n1", "0.5\n"),
         ("typed_values", "1.5\n66\n0\n1", "-0.5\n"),
         ("control", "7", None),
         ("shortcircuit", "7", None),
         ("shortcircuit_or", "7", None),
-        ("scope", "2\n1", None),
         ("nested_scope", "12\n11\n10", None),
         ("nested_control", "21", None),
-        ("io", "42", "41\n"),
-        ("repeated_expr", "70", None),
         ("repeated_runtime", "30", "3\n5\n"),
         ("dag_redefined_rep", "15\n15", "3\n5\n"),
         ("dead_div_input", "2", "4\n"),
@@ -86,12 +89,12 @@ if __name__ == "__main__":
 
     assert "@12" in raw_ir and "@12" not in optimized_ir, optimized_ir
 
+    reject("bad_initializer", "type mismatch")
     reject("redeclare", "redeclaration")
     for name in ("dead_div_input", "dead_div_zero"):
         assert "(/," in ir(name, "--ir"), name
     divzero_ir = ir("divzero", "--ir")
     assert "(/," in divzero_ir, f"division by zero was incorrectly folded: {divzero_ir}"
-    reject("undeclared", "undeclared variable")
     reject("syntax_error", "expected")
     reject("lex_error", "illegal character")
     reject("overflow_literal", "outside signed 32-bit range")

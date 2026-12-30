@@ -6,7 +6,9 @@ MiniC 是一个教学用的受限 C 风格语言。程序入口固定为 `int ma
 
 `float` 使用双精度；`char` 使用四字节槽，参与算术时提升为整数，混合实数算术提升到双精度。赋值要求类型相同。字符输出数值编码，字符输入读取十进制整数；入口自然结束返回 0。
 
-支持赋值、整数及浮点算术、比较、逻辑短路、`if/else`、`while`、`for`、`return`、`printf(expr)`、`scanf(&id)`。不支持字符串字面量、数组、指针、函数参数、声明初始化、自增自减和一般函数调用。词法标识符由 ASCII 字母或下划线开头，后接 ASCII 字母、数字或下划线。整数词法为十进制非负字面量，值最大为 2147483647；负数由一元负号构成。
+每个声明项的初值均可省略。`int a = 1, b = a + 1;` 按从左到右的顺序处理；解析器将每个带初值的声明展开为声明节点和紧随其后的赋值节点，复用赋值的同型检查。此扩展不包括 `for (int i = 0; ...)`，也不允许 `if (1) int x = 1;`。
+
+支持赋值、整数及浮点算术、比较、逻辑短路、`if/else`、`while`、`for`、`return`、`printf(expr)`、`scanf(&id)`。不支持字符串字面量、数组、指针、函数参数、自增自减和一般函数调用。词法标识符由 ASCII 字母或下划线开头，后接 ASCII 字母、数字或下划线。整数词法为十进制非负字面量，值最大为 2147483647；负数由一元负号构成。
 
 ## 2. 词法规则
 
@@ -46,7 +48,8 @@ controlled_statement ::= block | assignment ";"
                        | "for" "(" assignment? ";" expr? ";" assignment? ")" controlled_statement
                        | "return" expr? ";" | "printf" "(" expr ")" ";"
                        | "scanf" "(" "&" identifier ")" ";"
-declaration::= ("int" | "float" | "char") identifier ("," identifier)* ";"
+declaration::= ("int" | "float" | "char") declarator ("," declarator)* ";"
+declarator ::= identifier ("=" expr)?
 assignment ::= identifier "=" expr
 expr       ::= logical_or
 logical_or ::= logical_and ("||" logical_and)*
@@ -163,3 +166,5 @@ flowchart TD
 四元式使用 `(op, arg1, arg2, result)` 形式；立即数写为 `#n`，变量栈槽写为 `@n`，临时量写为 `tn`，标签写为 `Ln`。算术和比较结果进入临时量，控制流由标签、无条件跳转和条件跳转表示。
 
 目标代码是 GNU Intel 语法 Windows x86-64 汇编。局部变量和临时量映射到 `rbp` 栈帧，按字节偏移寻址；整数用 32 位指令，浮点用 SSE2 双精度指令，混合算术在 IR 中显式转换；调用 printf/scanf 时按 Windows x64 参数寄存器及 32 字节 shadow space 约定准备参数。GCC 负责汇编和链接。
+
+算法验证：可用 `repeated_runtime` 观察计算共享，用 `dag_redefined_rep` 检查名字重新绑定，用 `dead_div_input` 检查整数除法保留，用 `logical_return` 观察短路值汇合。完整清单见[示例索引：输入、预期结果与验证目的](examples.md)。

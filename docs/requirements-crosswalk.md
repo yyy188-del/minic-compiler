@@ -2,9 +2,9 @@
 
 | 任务书项目 | 当前实现 | 证据/验证 | 报告中应如实说明 |
 |---|---|---|---|
-| 词法分析：关键字、标识符、常量、运算符、分隔符、空白和注释 | 手写扫描器，支持整数、实数、ASCII 字符常量、MiniC 关键字/标识符、运算符/分隔符、空白、行注释和块注释 | `lexer.c`；`--tokens`；`examples/lex_error.mc` | 不支持字符串常量；实数小数点两侧均需数字；说明 token 种别及属性表示 |
+| 词法分析：关键字、标识符、常量、运算符、分隔符、空白和注释 | 手写扫描器，支持整数、实数、ASCII 字符常量、MiniC 关键字/标识符、运算符/分隔符、空白、行注释和块注释 | `lexer.c`；`--tokens`；`tests/fixtures/lex_error.mc` | 不支持字符串常量；实数小数点两侧均需数字；说明 token 种别及属性表示 |
 | 语法分析：选用分析方法、构造语法树 | 递归下降 parser，生成 AST | `parser.c`；语法错误用例 | 给出与实现匹配的无二义性文法，说明优先级、结合性和 if/else 匹配规则；不要笼统声称完整文法均为 LL(1) |
-| 语义分析：定义、类型、作用域等检查 | 支持 int、float、char、词法作用域、内层遮蔽和当前作用域重复声明检查 | `semantic.c`；`scope.mc`、`nested_scope.mc`、`redeclare.mc`、`undeclared.mc` | 赋值要求同型；没有完整 C 类型系统和未初始化变量诊断 |
+| 语义分析：定义、类型、作用域等检查 | 支持 int、float、char、词法作用域、内层遮蔽和当前作用域重复声明检查 | `semantic.c`；`examples/nested_scope.mc`、`tests/fixtures/redeclare.mc`、`examples/bad_read_position.mc` | 赋值要求同型；没有完整 C 类型系统和未初始化变量诊断 |
 | 中间代码：四元式、语法制导翻译 | AST 到四元式的串联翻译；控制流用标签/跳转；短路逻辑用分支 | `ir.c`；`--ir-raw`；控制流和短路示例 | 说明四元式字段、操作数表示、表达式和控制流翻译规则 |
 | 可选优化：基本块内已知量合并、冗余计算消除、复写传播、无用赋值删除；要求设计 DAG 构造/还原算法 | 块内执行常量/复制传播、受限整数折叠与显式 DAG 重建；跨块只传播活跃需求，用于删除无用定义，不做跨块常量传播。 | `optimizer.c`；`--ir` 对比 `--ir-raw`；`repeated_runtime.mc`、`dag_redefined_rep.mc` | DAG 共享限定在块内连续计算区；CFG 后向需求分析跨块迭代，保留 I/O 与可能异常的整数除法。 |
 | 可选目标代码：指定目标平台，至少包含加法/乘法等指令 | 生成 GNU Intel-syntax x86-64 汇编，使用 MinGW-w64 GCC 汇编/链接 | `backend.c`；`--asm`；执行测试用例 | 说明 Windows x86-64、栈槽和 ABI 假设；编译器生成 `.s`，GCC 负责汇编和链接，不编译 MiniC 源码 |
@@ -16,7 +16,11 @@
 
 完整受限语言范围、词法规则、文法优先级及核心算法流程图见 [docs/language-and-algorithms.md](language-and-algorithms.md)。本地交互式编译演示由 `visualizer.py` 和 `visualizer.html` 提供，不改动编译器 C 接口。Token、IR 和汇编面板来自编译器实际输出；AST 树由浏览器从 Token 重建，基本块视图由浏览器从 IR 标签/跳转推断，均为展示视图。使用方式和数据来源见 [可视化工具说明](visualizer-guide.md)。
 
+声明初始化验收：`tests/fixtures/initializer.mc` 覆盖 `int`、`float`、`char`、混合有无初值的声明和从左到右引用；`bad_initializer.mc` 检查 `int x = 1.5;` 的类型诊断。
+
 边界测试现覆盖：关系与相等运算优先级、负数比较、空条件 for、嵌套短路、超出 32 位正整数范围的字面量、控制语句直接声明、CLI 参数错误；正例分别比较优化与未优化程序输出。
+
+完整清单见[示例索引：输入、预期结果与验证目的](examples.md)。
 
 ## 报告建议章节
 

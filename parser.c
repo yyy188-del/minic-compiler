@@ -219,25 +219,27 @@ Node *stmt(void)
         TK type = cur()->k;
         int ct = type == T_INT ? CT_INT : type == T_FLOAT_KW ? CT_FLOAT : CT_CHAR;
         pos++;
-        Node *n = node(N_DECL, t.line);
-        n->col = t.col;
-        n->ct = ct;
-        Token id = *cur();
-        expect(T_ID, "identifier");
-        n->line = id.line; n->col = id.col;
-        strcpy(n->name, id.s);
-        Node *last = n;
-        while (accept(T_COMMA))
-        {
-            id = *cur();
+        // int a=2, b=a+1 展开为声明 a、赋值 a、声明 b、赋值 b。
+        // 复用普通赋值的类型检查和 IR；后一个初始化式能看到前面的声明。
+        Node *n = NULL, **tail = &n;
+        do {
+            Token id = *cur();
             expect(T_ID, "identifier");
-            Node *x = node(N_DECL, id.line);
-            x->line = id.line; x->col = id.col;
-            x->ct = ct;
-            strcpy(x->name, id.s);
-            last->next = x;
-            last = x;
-        }
+            Node *decl = node(N_DECL, id.line);
+            decl->col = id.col;
+            decl->ct = ct;
+            strcpy(decl->name, id.s);
+            *tail = decl;
+            tail = &decl->next;
+            if (accept(T_ASSIGN)) {
+                Node *init = node(N_ASSIGN, id.line);
+                init->col = id.col;
+                strcpy(init->name, id.s);
+                init->a = expr();
+                *tail = init;
+                tail = &init->next;
+            }
+        } while (accept(T_COMMA));
         expect(T_SEMI, "';'");
         return n;
     }

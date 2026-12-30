@@ -13,7 +13,14 @@ class Probe(Handler):
         self.reply(200, '''<meta charset=utf-8><iframe src="/"></iframe><pre id="result"></pre><script>
         document.querySelector('iframe').onload=async function(){try{
           const w=this.contentWindow, el=id=>w.document.getElementById(id);
-          el('source').value=await (await fetch('/example/typed_values')).text();
+          this.width=1200; if(!el('sample').querySelector('[value=control]')) await w.init();
+          for(const [name,needle] of [['control','7'],['bad_read_position',':2:12: error:'],['repeated_runtime','30']]){
+            el('sample').value=name; await el('load').onclick(); el('stdin').value=name==='repeated_runtime'?'3 5':''; await w.go(false);
+            if(el('sample').value!==name || !el('output').textContent.includes(needle))throw Error('demo '+name);
+            if(name==='bad_read_position' && ['tokens','ast','ir','cfg','assembly'].some(k=>el(k).textContent.trim()))throw Error('stale result');
+          }
+          if(el('cfg').closest('section').getBoundingClientRect().top!==el('semantic').closest('section').getBoundingClientRect().top)throw Error('desktop layout');
+          el('sample').value='typed_values'; await el('load').onclick();
           for(const [raw,input,expected] of [[false,'0.5','2.5,66,1,1'],[true,'-0.5','1.5,66,0,1']]){
             el('stdin').value=input; await w.go(raw);
             if(el('output').textContent.trim().split(/\\s+/).join(',')!==expected || !el('ast').textContent.includes('float'))throw Error(el('output').textContent);

@@ -25,7 +25,7 @@ header{max-width:1440px;margin:auto;padding:34px 32px 22px;display:flex;align-it
     <div class="controls"><select id="sample">
             <option value="">选择示例…</option>
         </select><button class="secondary" id="load">载入示例</button><input id="stdin"
-            placeholder="程序标准输入，例如：3&#10;5"><button id="compile">编译并运行</button><button class="secondary"
+            placeholder="程序输入"><button id="compile">编译并运行</button><button class="secondary"
             id="rawrun">运行未优化版本</button><span class="status" id="status">等待编译</span></div>
     <div class="layout">
         <section class="panel">
@@ -55,7 +55,7 @@ header{max-width:1440px;margin:auto;padding:34px 32px 22px;display:flex;align-it
             <h2>基本块与控制流 <small>由标签和跳转构成</small></h2>
             <div class="content" id="cfg">编译后显示基本块和后继边</div>
         </section>
-        <section class="panel wide">
+        <section class="panel">
             <h2>语义与编译状态 <small>符号使用检查、阶段结果</small></h2>
             <div class="content">
                 <pre id="semantic">尚未执行</pre>
@@ -74,7 +74,7 @@ header{max-width:1440px;margin:auto;padding:34px 32px 22px;display:flex;align-it
             </div>
         </section>
     </div>
-    <div class="foot">页面由本地 Python 服务提供；编译与执行均在本机完成。遇到错误时会显示编译器诊断。</div>
+    
     <script>
         const $ = id => document.getElementById(id); let data = null, selectedIR = "opt";
         async function init() { const r = await fetch("/examples"); const e = await r.json(); for (const x of e) { let o = document.createElement("option"); o.value = x; o.textContent = x; $("sample").append(o) } }
@@ -94,7 +94,7 @@ header{max-width:1440px;margin:auto;padding:34px 32px 22px;display:flex;align-it
             function assign(end) { let id = take(1).s; take(22); let n = N("赋值 " + id, expr()); if (end) take(16); return n }
             function block() { take(14); let c = []; while (peek().k !== 15 && peek().k !== 0) c.push(stmt()); take(15); return N("语句块", ...c) }
             function stmt() {
-                if (peek().k === 14) return block(); if ([3,33,34].includes(peek().k)) { const type = take(peek().k).s; let c = []; do { c.push(N("声明 " + take(1).s)) } while (accept(17)); take(16); return N(type + " 声明语句", ...c) }
+                if (peek().k === 14) return block(); if ([3,33,34].includes(peek().k)) { const type = take(peek().k).s; let c = []; do { const id = take(1).s; c.push(accept(22) ? N("声明 " + id, N("初值", expr())) : N("声明 " + id)) } while (accept(17)); take(16); return N(type + " 声明语句", ...c) }
                 if (accept(5)) { take(12); let q = expr(); take(13); let a = stmt(), b = accept(6) ? stmt() : null; return N("if", q, a, ...(b ? [b] : [])) }
                 if (accept(7)) { take(12); let q = expr(); take(13); return N("while", q, stmt()) }
                 if (accept(8)) { take(12); let a = peek().k !== 16 ? assign(false) : null; take(16); let q = peek().k !== 16 ? expr() : null; take(16); let b = peek().k !== 13 ? assign(false) : null; take(13); return N("for", ...(a ? [a] : []), ...(q ? [q] : []), ...(b ? [b] : []), stmt()) }
@@ -108,7 +108,14 @@ header{max-width:1440px;margin:auto;padding:34px 32px 22px;display:flex;align-it
         // 按优化 IR 的文本边界分组；相邻块只是页面提示，不是 optimizer.c 求活跃性时使用的真实后继集合。
         function renderCFG(ir) { let lines = ir.split(/\r?\n/).filter(Boolean), blocks = [], cur = { name: "入口", lines: [] }; for (const l of lines) { const lab = l.match(/^\s*(L\d+):/); if (lab) { if (cur.lines.length) blocks.push(cur); cur = { name: lab[1], lines: [l] }; continue } cur.lines.push(l); if (/\(j(ump|nz),/.test(l)) { blocks.push(cur); cur = { name: "下一段", lines: [] } } } if (cur.lines.length) blocks.push(cur); blocks = blocks.filter(b => b.lines.some(l => l.trim())); $("cfg").innerHTML = "<div class=blocks>" + blocks.map((b, i) => "<div class=block><b>" + esc(b.name) + "</b><pre>" + esc(b.lines.join("\n")) + "</pre><div class=flow>" + (i + 1 < blocks.length ? "后继候选 → " + esc(blocks[i + 1].name) : "终止/出口") + "</div></div>").join("") + "</div>" }
         // 一次请求刷新所有面板：两份 IR 用于比较，汇编和运行输出则对应本次选定的模式。
-        async function go(raw) { $("status").textContent = "编译中…"; $("status").className = "status"; try { let r = await fetch("/compile", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ source: $("source").value, stdin: $("stdin").value, run_raw: raw }) }); data = await r.json(); if (!r.ok || !data.ok) throw Error(data.error || "编译失败"); renderTokens(data.tokens); $("ast").textContent = JSON.stringify(buildAST(data.tokens), null, 2); showIR(); renderCFG(data.ir); $("assembly").textContent = data.asm; $("output").textContent = data.run_output; $("semantic").textContent = "词法分析：通过\n语法分析：通过\n语义检查：通过\n四元式生成：完成\n局部优化：" + data.raw_count + " → " + data.opt_count + " 条指令（原始/优化）\n汇编与链接：" + (data.linked ? "通过" : "未执行") + "\n运行模式：" + (raw ? "未优化" : "优化后"); $("status").textContent = "编译成功"; $("status").className = "status ok" } catch (e) { $("status").textContent = "失败"; $("status").className = "status error"; $("semantic").textContent = e.message; $("output").textContent = e.message } }
+        let requestId = 0;
+        function clearResults() {
+            data = null;
+            for (const id of ['tokens','ast','ir','cfg','assembly','semantic','output']) $(id).textContent = '';
+        }
+        async function go(raw) {
+            const current = ++requestId;
+            clearResults(); $("status").textContent = "编译中…"; $("status").className = "status"; try { let r = await fetch("/compile", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ source: $("source").value, stdin: $("stdin").value, run_raw: raw }) }); const result = await r.json(); if (current !== requestId) return; if (!r.ok || !result.ok) throw Error(result.error || "编译失败"); data = result; renderTokens(data.tokens); $("ast").textContent = JSON.stringify(buildAST(data.tokens), null, 2); showIR(); renderCFG(data.ir); $("assembly").textContent = data.asm; $("output").textContent = data.run_output; $("semantic").textContent = "词法分析：通过\n语法分析：通过\n语义检查：通过\n四元式生成：完成\n局部优化：" + data.raw_count + " → " + data.opt_count + " 条指令（原始/优化）\n汇编与链接：" + (data.linked ? "通过" : "未执行") + "\n运行模式：" + (raw ? "未优化" : "优化后"); $("status").textContent = "编译成功"; $("status").className = "status ok" } catch (e) { if (current !== requestId) return; clearResults(); $("status").textContent = "失败"; $("status").className = "status error"; $("semantic").textContent = e.message; $("output").textContent = e.message } }
         $("compile").onclick = () => go(false); $("rawrun").onclick = () => go(true); init();
     </script>
 </body>
