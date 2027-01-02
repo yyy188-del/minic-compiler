@@ -1,48 +1,141 @@
 // 将 qs 翻译成 Windows x86-64 汇编。
 // 整数按 32 位读写，地址和栈指针使用 64 位寄存器。
 #include "compiler.h"
-// # 后面是立即数，@ 后面已是字节偏移；对临时量，slotof 直接给出相对 rbp 的字节偏移。
+// 两类结果分别分配。保留 eax/ecx/edx 和 xmm0/xmm1 用于计算与传参。
+// 非空项表示最新结果在寄存器，栈槽可能过期。value 指向只读的四元式字段。
+typedef struct {
+    const char *reg, *value;
+} RegDesc;
+typedef enum { INT_POOL, FP_POOL, POOL_COUNT } RegClass;
+enum { NREG = 4 };
+static RegDesc pools[POOL_COUNT][NREG] = {
+    [INT_POOL] = {{"r8d", NULL}, {"r9d", NULL}, {"r10d", NULL}, {"r11d", NULL}},
+    [FP_POOL] = {{"xmm2", NULL}, {"xmm3", NULL}, {"xmm4", NULL}, {"xmm5", NULL}}
+};
+
+static RegDesc *find_reg(RegClass cls, const char *s)
+{
+    RegDesc *pool = pools[cls];
+    for (size_t j = 0; j < NREG; j++)
+        if (pool[j].value && !strcmp(pool[j].value, s))
+            return &pool[j];
+    return NULL;
+}
+
+static void spill(FILE *f, RegClass cls, RegDesc *d)
+{
+    if (d->value)
+        fprintf(f, "    %s [rbp-%d], %s\n", cls == FP_POOL ? "movsd QWORD PTR" : "mov DWORD PTR",
+                slotof(d->value), d->reg);
+    d->value = NULL;
+}
+
+static void flush_regs(FILE *f)
+{
+    for (int cls = 0; cls < POOL_COUNT; cls++)
+        for (size_t j = 0; j < NREG; j++)
+            spill(f, cls, &pools[cls][j]);
+}
+
+static void clear_regs(void)
+{
+    for (int cls = 0; cls < POOL_COUNT; cls++)
+        for (size_t j = 0; j < NREG; j++)
+            pools[cls][j].value = NULL;
+}
+
+// 下一次读的位置；nq 表示边界外用途未知，nq+1 表示旧值被覆盖或函数结束。
+static int next_use(int i, const char *s)
+{
+    for (int k = i + 1; k < nq; k++)
+    {
+        const Quad *q = &qs[k];
+        if (q->op == Q_SCAN)
+            return !strcmp(q->a, s) ? nq + 1 : nq;
+        if (!strcmp(q->a, s) || !strcmp(q->b, s))
+            return k;
+        if (!strcmp(q->r, s) || q->op == Q_RET)
+            return nq + 1;
+        if (q->op == Q_LABEL || q->op == Q_JMP || q->op == Q_JNZ || q->op == Q_PRINT)
+            return nq;
+    }
+    return nq + 1;
+}
+
+// 读完源再分配目标。优先复用原位置或空闲寄存器，否则淘汰下次使用最远者。
+static const char *alloc_reg(FILE *f, int i, RegClass cls)
+{
+    RegDesc *pool = pools[cls];
+    const char *s = qs[i].r;
+    RegDesc *d = find_reg(cls, s);
+    if (d) return d->reg;
+    int farthest = -1;
+    for (size_t j = 0; j < NREG; j++)
+    {
+        if (!pool[j].value)
+        {
+            d = &pool[j];
+            break;
+        }
+        int use = next_use(i, pool[j].value);
+        if (use > farthest)
+        {
+            farthest = use;
+            d = &pool[j];
+        }
+    }
+    if (d->value && farthest != nq + 1)
+        spill(f, cls, d);
+    d->value = s;
+    return d->reg;
+}
+
+// 两个源操作数都必须优先查池，避免读取尚未同步的栈槽。
+static void operand(FILE *f, const char *op, const char *reg, const char *s)
+{
+    RegDesc *d = find_reg(INT_POOL, s);
+    if (d)
+        fprintf(f, "    %s %s, %s\n", op, reg, d->reg);
+    else if (*s == '#')
+        fprintf(f, "    %s %s, %s\n", op, reg, s + 1);
+    else
+        fprintf(f, "    %s %s, DWORD PTR [rbp-%d]\n", op, reg, slotof(s));
+}
+
 static void loadop(FILE *f, const char *s, const char *reg)
 {
-    if (s[0] == '#')
-        fprintf(f, "    mov %s, %s\n", reg, s + 1);
-    else if (s[0] == '@')
-        fprintf(f, "    mov %s, DWORD PTR [rbp-%d]\n", reg, atoi(s + 1));
-    else
-        fprintf(f, "    mov %s, DWORD PTR [rbp-%d]\n", reg, slotof(s));
+    operand(f, "mov", reg, s);
 }
-// 写回时沿用读取时的槽位规则，确保后续指令能在同一位置取回结果。
-static void storeop(FILE *f, const char *s, const char *reg)
+
+static void storeop(FILE *f, int i)
 {
-    if (s[0] == '@')
-        fprintf(f, "    mov DWORD PTR [rbp-%d], %s\n", atoi(s + 1), reg);
-    else
-        fprintf(f, "    mov DWORD PTR [rbp-%d], %s\n", slotof(s), reg);
+    fprintf(f, "    mov %s, eax\n", alloc_reg(f, i, INT_POOL));
 }
 // 读一个双精度操作数到 xmm 寄存器。立即数要先经 rax 转成位模式再 movq。
+// 将浮点操作数装入浮点寄存器
 static void loadf(FILE *f, const char *s, const char *xmm)
 {
-    if (s[0] == '#')
+    RegDesc *cached = find_reg(FP_POOL, s);
+    if (cached)
+        fprintf(f, "    movsd %s, %s\n", xmm, cached->reg);
+    else if (s[0] == '#')
     {
         double d = strtod(s + 1, NULL);
         unsigned long long bits;
         memcpy(&bits, &d, sizeof bits);
         fprintf(f, "    mov rax, %I64u\n    movq %s, rax\n", bits, xmm);
     }
-    else if (s[0] == '@')
-        fprintf(f, "    movsd %s, QWORD PTR [rbp-%d]\n", xmm, atoi(s + 1));
     else
         fprintf(f, "    movsd %s, QWORD PTR [rbp-%d]\n", xmm, slotof(s));
 }
-// 把 xmm 写回目标：float 槽 8 字节。
-static void storef(FILE *f, const char *s, const char *xmm)
+
+// xmm0 中的双精度结果先留在池内，溢出或跨边界时再写回。
+static void storef(FILE *f, int i)
 {
-    if (s[0] == '@')
-        fprintf(f, "    movsd QWORD PTR [rbp-%d], %s\n", atoi(s + 1), xmm);
-    else
-        fprintf(f, "    movsd QWORD PTR [rbp-%d], %s\n", slotof(s), xmm);
+    fprintf(f, "    movsd %s, xmm0\n", alloc_reg(f, i, FP_POOL));
 }
 // MiniC 的整数比较按有符号数处理，例如小于用 l，而不是无符号比较的 b。
+// 将比较关系转换为条件码
 static const char *cc(TK k)
 {
     switch (k)
@@ -64,6 +157,7 @@ static const char *cc(TK k)
     }
 }
 // 输出文件保存汇编文本；这里只做指令选择，不负责汇编和链接。
+// 汇编代码生成总入口
 void asmout(const char *outpath)
 {
     FILE *f = fopen(outpath, "w");
@@ -78,20 +172,27 @@ void asmout(const char *outpath)
     // 再用 & ~15 清掉低四位得到 32：至少够用，又是 16 的倍数。这是在算空间，不是在读变量。
     int frame = ((slots + temps * 8) + 15) & ~15;
     fprintf(f, ".intel_syntax noprefix\n.text\n.globl main\nmain:\n    push rbp\n    mov rbp, rsp\n    sub rsp, %d\n", frame ? frame : 16);
+    clear_regs();
     for (int i = 0; i < nq; i++)
     {
         Quad *q = &qs[i];
+        // 标签前同步顺序路径；跳转前同步分支路径。Win64 调用会破坏整个池。
+        if (q->op == Q_LABEL || q->op == Q_JMP || q->op == Q_SCAN)
+            flush_regs(f);
         switch (q->op)
         {
         case Q_LABEL:
             fprintf(f, "%s:\n", q->a);
             break;
-        // 源和目标可能都在内存中，用 eax 中转，
-        // 避免生成内存到内存的普通 mov。
         case Q_MOV:
-            if(q->f){loadf(f,q->a,"xmm0");storef(f,q->r,"xmm0");break;}
+            if (q->f)
+            {
+                loadf(f, q->a, "xmm0");
+                storef(f, i);
+                break;
+            }
             loadop(f, q->a, "eax");
-            storeop(f, q->r, "eax");
+            storeop(f, i);
             break;
         case Q_ADD:
         case Q_SUB:
@@ -105,7 +206,7 @@ void asmout(const char *outpath)
                 fprintf(f, "    %s xmm0, xmm1\n", q->op == Q_ADD ? "addsd" : q->op == Q_SUB ? "subsd"
                                                                        : q->op == Q_MUL ? "mulsd"
                                                                                         : "divsd");
-                storef(f, q->r, "xmm0");
+                storef(f, i);
                 break;
             }
             loadop(f, q->a, "eax");
@@ -116,43 +217,30 @@ void asmout(const char *outpath)
                 loadop(f, q->b, "ecx");
                 fprintf(f, "    cdq\n    idiv ecx\n");
             }
-            // 右侧是常量时直接编码进指令；乘法用三操作数形式
-            // 指定结果仍放在 eax。
-            else if (q->b[0] == '#')
-            {
-                if (q->op == Q_MUL)
-                    fprintf(f, "    imul eax, eax, %s\n", q->b + 1);
-                else
-                    fprintf(f, "    %s eax, %s\n", q->op == Q_ADD ? "add" : "sub", q->b + 1);
-            }
             else
-                fprintf(f, "    %s eax, DWORD PTR [rbp-%d]\n", q->op == Q_ADD ? "add" : q->op == Q_SUB ? "sub"
-                                                                                                       : "imul",
-                        slotof(q->b));
-            storeop(f, q->r, "eax");
+                operand(f, q->op == Q_ADD ? "add" : q->op == Q_SUB ? "sub" : "imul",
+                        "eax", q->b);
+            storeop(f, i);
             break;
         case Q_NEG:
             loadop(f, q->a, "eax");
             fprintf(f, "    neg eax\n");
-            storeop(f, q->r, "eax");
+            storeop(f, i);
             break;
         // test 检查是否为零。sete 只写低 8 位，
         // movzx 再把 0 或 1 扩展到整个 eax。
         case Q_NOT:
             loadop(f, q->a, "eax");
             fprintf(f, "    test eax, eax\n    sete al\n    movzx eax, al\n");
-            storeop(f, q->r, "eax");
+            storeop(f, i);
             break;
         // cmp 设置标志位，set 加上 cc 选出的条件码
         // 把判断结果转成可保存的整数。
         case Q_CMP:
             loadop(f, q->a, "eax");
-            if (q->b[0] == '#')
-                fprintf(f, "    cmp eax, %s\n", q->b + 1);
-            else
-                fprintf(f, "    cmp eax, DWORD PTR [rbp-%d]\n", slotof(q->b));
+            operand(f, "cmp", "eax", q->b);
             fprintf(f, "    set%s al\n    movzx eax, al\n", cc(q->rel));
-            storeop(f, q->r, "eax");
+            storeop(f, i);
             break;
         // ucomisd 用 CF/ZF 表示大小关系，不能复用整数的有符号条件码。
         // 出现 NaN 时 PF=1（无序）；用 setnp 排除它，只有 != 用 setp 把无序并入真值。
@@ -169,20 +257,20 @@ void asmout(const char *outpath)
                 fprintf(f, "    setne al\n    setp dl\n    or al, dl\n    movzx eax, al\n");
             else
                 fprintf(f, "    set%s al\n    setnp dl\n    and al, dl\n    movzx eax, al\n", q->rel == T_LT ? "b" : q->rel == T_LE ? "be" : q->rel == T_GT ? "a" : "ae");
-            storeop(f, q->r, "eax");
+            storeop(f, i);
             break;
         }
         // 整型提升为 double：cvtsi2sd 把 eax 的 32 位有符号整数转成双精度。
         case Q_I2F:
             loadop(f, q->a, "eax");
             fprintf(f, "    cvtsi2sd xmm0, eax\n");
-            storef(f, q->r, "xmm0");
+            storef(f, i);
             break;
         // double 截断为 int：cvttsd2si 向零取整，超出范围时产生 0x80000000（C 的未定义行为）。
         case Q_F2I:
             loadf(f, q->a, "xmm0");
             fprintf(f, "    cvttsd2si eax, xmm0\n");
-            storeop(f, q->r, "eax");
+            storeop(f, i);
             break;
         case Q_JMP:
             fprintf(f, "    jmp %s\n", q->a);
@@ -191,6 +279,7 @@ void asmout(const char *outpath)
         // 零则继续执行下一条指令。
         case Q_JNZ:
             loadop(f, q->a, "eax");
+            flush_regs(f);
             fprintf(f, "    test eax, eax\n    jnz %s\n", q->b);
             break;
         // Windows x64 调用前额外预留 32 字节影子空间，
@@ -201,15 +290,13 @@ void asmout(const char *outpath)
             {
                 // Win64 可变参数：第二个实参是 double，同一位模式需要同时出现在 xmm1 和 rdx。
                 loadf(f, q->a, "xmm1");
+                flush_regs(f);
                 fprintf(f, "    movq rdx, xmm1\n    lea rcx, [rip+.Lfmtf]\n    call printf\n    add rsp, 32\n");
             }
             else
             {
-                fprintf(f, "    mov edx, ");
-                if (q->a[0] == '#')
-                    fprintf(f, "%s\n", q->a + 1);
-                else
-                    fprintf(f, "DWORD PTR [rbp-%d]\n", slotof(q->a));
+                loadop(f, q->a, "edx");
+                flush_regs(f);
                 fprintf(f, "    lea rcx, [rip+.Lfmt]\n    call printf\n    add rsp, 32\n");
             }
             break;
@@ -221,6 +308,8 @@ void asmout(const char *outpath)
         // 避免重复生成函数尾声。
         case Q_RET:
             loadop(f, q->a, "eax");
+            // return 不再需要其他局部值，只清空描述符，无需写回。
+            clear_regs();
             fprintf(f, "    jmp .Lexit\n");
             break;
         }

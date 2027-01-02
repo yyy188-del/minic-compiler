@@ -55,6 +55,9 @@ if __name__ == "__main__":
     cases = [
         ("initializer", "7\n2.5\n65", None),
         ("basic", "12", None),
+        # 五个结果竞争四个寄存器，跨 printf 和条件分支继续使用。
+        ("reg_pressure", "30\n6", "3\n"),
+        ("reg_pressure", "-10\n-10", "-5\n"),
         ("typed_values", "2.5\n66\n1\n1", "0.5\n"),
         ("typed_values", "1.5\n66\n0\n1", "-0.5\n"),
         ("control", "7", None),
@@ -78,6 +81,20 @@ if __name__ == "__main__":
 
     for mode in ("--asm", "--asm-raw"):
         assert compile_and_run("logical_return", mode, expected_exit=1) == "1"
+        # 五个双精度值竞争四个 XMM，覆盖两条分支和浮点返回值截断。
+        for data, output, code in (("0.5\n1\n", "17.5\n14", 30),
+                                   ("-5.5\n1\n", "-12.5\n-16", 0)):
+            got = compile_and_run("float_reg_pressure", mode, data, expected_exit=code)
+            assert got == output, (mode, data, got)
+    # 输出正确不代表使用了浮点寄存器池：检查分配和后续复用。
+    with tempfile.TemporaryDirectory() as td:
+        asm = os.path.join(td, "pressure.s")
+        run(COMPILER, case_path("float_reg_pressure"), "--asm", asm)
+        with open(asm, encoding="utf-8") as src:
+            text = src.read()
+        for reg in ("xmm2", "xmm3", "xmm4", "xmm5"):
+            assert f"movsd {reg}, xmm0" in text, reg
+        assert any(f"movsd xmm{dst}, xmm{src}" in text for dst in (0, 1) for src in range(2, 6))
     reject("invalid_escape", ":2:12: error: unknown escape sequence")
     reject("bad_read_position", ":2:12: error: use of undeclared variable")
 
